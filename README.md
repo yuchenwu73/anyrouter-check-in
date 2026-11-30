@@ -19,7 +19,7 @@ Fork 自 [millylee/anyrouter-check-in](https://github.com/millylee/anyrouter-che
 - **通知措辞区分到账时机** — 额度可能由签到接口当场发放，也可能在浏览器登录动作时就已发放（邮箱密码账号即如此，读「签到前」余额时钱已进账，前后差值为 0）。两种都写成 `签到获得: +$25.00`（后者附「（08:57:24 观测到），登录时已到账」），一眼能看出本次运行挣到了钱；只有真正是今天早先运行拿到的才写「今日额度已到账 …，本次运行未再到账」
 - **每个账号绑定一个固定出口节点** — agentrouter 对同一 IP 的连续请求会限流（返回 WAF 页而非 JSON），多账号时排在后面的会稳定失败。配置了 mihomo 代理时，每个走代理的账号会拿到**自己专属的一个出口节点**（通过 Clash API，`CHECKIN_PROXY_CONTROLLER`）：各地区轮流填队列、账号按名字排序入座，所以前几个账号自然落在不同国家，且**任何两个账号都不会共用一个 IP**。workflow 从主订阅和备用订阅加载节点池，代理脚本本身支持任意数量的逐行订阅，并给节点加订阅前缀以避免重名。注意不是「每次换一个节点」——同一个账号的出口 IP 天天变动，本身就是平台判定账号异常的特征，所以优先回到固定节点；但会先用该账号的目标站实测链路，超时或断连才顺延，而且**先在同一个国家里换，整个国家都不通才跨国**。在 `accounts.json` 里调整账号顺序不会让任何账号换国家。地区池限定在港台新日韩（欧美/南美节点实测会 `Page.goto timeout`），订阅里流量/到期提示、客服信息、高倍率节点和「家宽」「星链」这类住宅线路都排除在外。主节点默认从第一条订阅挑选（`CHECKIN_PROXY_PREFERRED_SUBS=1`），备用订阅用于兜底。读取失败时仍冷却 20 秒重试（`CHECKIN_AUTO_RETRY_ATTEMPTS` / `CHECKIN_AUTO_RETRY_DELAY_S` 可调）
 - **WAF 403 自动换 IP 重登** — 阿里云 WAF 会按「账号 + 出口 IP」标记，被盯上后即使全新登录也过不去（实测清 profile 重登仍 403）。邮箱密码账号遇到 403 时会清掉缓存 profile、顺延到同地区的下一个出口节点、改走代理重新登录并重试一次；平时仍走直连，不影响其它账号。已知长期被拉黑的账号可以在配置里加 `"use_proxy": true`，一开始就走代理，不用每次先撞一次 403
-- **账号密钥改名** — 本 fork 的 workflow 从 Secret `CHECKIN_ACCOUNTS` 读账号列表（因为里面不只有 AnyRouter，还有 AgentRouter 账号）。下文上游文档里写的 `ANYROUTER_ACCOUNTS` 在本 fork 不生效，配置格式不变
+- **账号配置** — GitHub Actions 从 Secret `CHECKIN_ACCOUNTS` 读取账号列表。本地运行时，在 `.env` 中使用 `ANYROUTER_ACCOUNTS`
 - **账号配置模板** — 新增 `config/` 目录，`./config/build.sh` 一条命令完成格式校验、压成单行、复制到剪贴板，不用手工压缩 JSON，漏个逗号也能当场发现（见 [config/README.md](config/README.md)）
 - **运行超时兜底** — 实测遇到过 `apt-get update` 挂死，把 job 拖满 GitHub 默认的 6 小时上限，这次签到什么都没做也不会发通知。现在 job 限时 40 分钟、装系统依赖限时 8 分钟且 apt 失败自动重试一次，卡住会快速失败而不是白烧一次运行
 - **到账后当天不再登录** — 两个平台都把「自动化刷量」写进了封禁条款，而签到额度一天只发一次：钱到手之后再跑，既拿不到东西，又多留一条自动化痕迹。所以确认到账的账号当天直接跳过，一个请求都不发；额度还没刷新时（`checkin_reset_hour`，anyrouter 早 8 点、agentrouter 零点）也不白跑；**只要尚未到账，后续调度就继续尝试，不再设每日失败次数上限**。另外两个平台刷新额度的时间不一样（agentrouter 零点、anyrouter 早 8 点），各自一到点就签的话，一天会分两批到账、收两封通知；所以统一等到 `CHECKIN_START_HOUR`（默认 `8`）之后才动手，所有账号在同一次运行里签完，只发一封汇总邮件，代价是 agentrouter 的额度晚几小时到手（当天领到就不作废），设成 `0` 可恢复「各平台一到刷新点就签」。这样成功账号每天大约只登录一次，失败账号会在后续调度继续重试。跳过的账号照样出现在通知里，标注余额是当日记录值
@@ -137,10 +137,8 @@ AnyRouter 支持邮箱密码或面板访问令牌。没有密码的 OAuth 账号
 
 ## 执行时间
 
-- 脚本每 6 小时执行一次（1. action 无法准确触发，基本延时 1~1.5h；2. 目前观测到 anyrouter 的签到是每 24h 而不是零点就可签到）
-- 你也可以随时手动触发签到
-
-> 本 fork 补充：上面第 1 点其实还要更糟——GitHub 高负载时会把整次定时运行**直接丢弃**，当天就漏签了。想彻底解决见 [docs/external-trigger.md](docs/external-trigger.md)，用免费的外部定时服务替你按 "Run workflow"。
+- GitHub Actions 定时配置为北京时间 08:25、10:25、12:25 和 20:25，实际触发可能延迟。
+- 仓库也支持外部定时触发和手动运行。外部触发示例使用北京时间 09:00 和 21:00。 [外部触发配置](docs/external-trigger.md)
 
 ## 注意事项
 
@@ -366,13 +364,7 @@ PROVIDERS={"agentrouter":{"use_proxy":true}}
 
 ## 故障排除
 
-如果签到失败，请检查：
-
-1. 账号配置格式是否正确
-2. cookies 是否过期
-3. API User 是否正确
-4. 网站是否更改了签到接口
-5. 查看 Actions 运行日志获取详细错误信息
+签到失败时，先查看 Actions 运行日志。按账号的登录方式检查邮箱密码、面板访问令牌的有效期和权限，或旧版自定义平台的 Cookie 和 `api_user`。 [账号配置说明](config/README.md)
 
 ## 本地开发环境设置
 
@@ -402,9 +394,6 @@ uv run checkin.py
 
 ```bash
 uv sync --dev
-
-# 浏览器相关测试或本地登录可安装 CloakBrowser，或设置 CLOAKBROWSER_BINARY_PATH 指向本地浏览器
-uv run python -m cloakbrowser install
 
 # 运行测试
 uv run pytest tests/
