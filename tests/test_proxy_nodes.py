@@ -23,7 +23,7 @@ NODES = [
 	'🇺🇦|乌克兰-IEPL 01',
 ]
 
-# 多条订阅合并后的节点池：sub1 用英文缩写标地区，sub2 用中文，sub3/sub4 不是优先订阅
+# 多条订阅合并后的节点池：sub1 是主订阅，sub2 开始是备用订阅
 MIXED_NODES = [
 	'[sub1] 🇭🇰HK 01',
 	'[sub1] 🇭🇰HK 02',
@@ -86,25 +86,25 @@ def test_subscription_index_is_parsed_from_the_prefix():
 	assert node_sub('🇭🇰|香港-中转 01') == ''
 
 
-def test_home_nodes_come_only_from_preferred_subscriptions():
-	names = [f'acct-{i}' for i in range(9)]
+def test_home_nodes_come_from_the_primary_subscription(monkeypatch):
+	monkeypatch.setattr(checkin, 'PROXY_PREFERRED_SUBS', ('1',))
+	names = [f'acct-{i}' for i in range(6)]
 	bind(*names)
 
 	picked = [candidate_nodes_for(n, MIXED_NODES)[0] for n in names]
 
-	# 主节点全部来自前两条订阅，且互不共用
-	assert {node_sub(n) for n in picked} <= set(checkin.PROXY_PREFERRED_SUBS)
+	assert {node_sub(n) for n in picked} == {'1'}
 	assert len(set(picked)) == len(names)
 
 
-def test_other_subscriptions_are_only_the_last_resort():
+def test_other_subscriptions_are_only_the_last_resort(monkeypatch):
+	monkeypatch.setattr(checkin, 'PROXY_PREFERRED_SUBS', ('1',))
 	bind('only-one')
 
 	candidates = candidate_nodes_for('only-one', MIXED_NODES)
-	spare = [n for n in candidates if node_sub(n) not in checkin.PROXY_PREFERRED_SUBS]
+	spare = [n for n in MIXED_NODES if node_sub(n) != '1']
 
 	# 非优先订阅的节点还在列表里（全挂时还得靠它们），但一律垫底
-	assert spare == ['[sub3] 🇭🇰 香港 01', '[sub4] 🇭🇰|香港-中转 01', '[sub4] 🇯🇵|日本原生-IEPL 01']
 	assert candidates[-len(spare) :] == spare
 
 
@@ -252,9 +252,10 @@ def test_rotation_probes_the_provider_and_skips_a_node_that_cannot_reach_it(monk
 
 
 def test_auto_fallback_group_excludes_the_same_nodes_as_rotation():
-	# 候选节点全不通时会退回 mihomo 的 AUTO 组测速选点，它不排除这些节点的话，兜底时就可能落到家宽/星链上
+	# AUTO 同样过滤元数据和住宅节点，并按订阅顺序选择健康节点。
 	script = (project_root / 'scripts' / 'setup_mihomo_proxy.sh').read_text(encoding='utf-8')
 	match = re.search(r"^AUTO_EXCLUDE_FILTER='([^']*)'$", script, re.M)
 
 	assert match and set(match.group(1).split('|')) == set(checkin.PROXY_SKIP_KEYWORDS)
 	assert "exclude-filter: '${AUTO_EXCLUDE_FILTER}'" in script
+	assert '- name: AUTO\n    type: fallback\n' in script

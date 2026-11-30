@@ -100,10 +100,10 @@ PROXY_SKIP_KEYWORDS = (
 PROXY_PREFERRED_REGIONS = ('香港', '台湾', '新加坡', '日本', '韩国')
 # 有的订阅用英文缩写标地区（'🇭🇰HK 01'），映射成中文才能和别家订阅归到同一个地区
 PROXY_REGION_ALIASES = {'HK': '香港', 'TW': '台湾', 'SG': '新加坡', 'JP': '日本', 'KR': '韩国'}
-# 主节点只从这几条订阅里挑（编号即 [subN] 前缀，按订阅 Secret 的顺序）：前两条是线路稳的
-# 主力机场，其余订阅的节点只留作全都不通时的兜底。设成空则所有订阅一视同仁
+# 按 [subN] 订阅编号选择主节点，默认优先使用第一条订阅。
+# 其余订阅只在主订阅节点不可用时兜底。设成空则所有订阅一视同仁。
 PROXY_PREFERRED_SUBS = tuple(
-	s.strip() for s in os.getenv('CHECKIN_PROXY_PREFERRED_SUBS', '1,2').split(',') if s.strip()
+	s.strip() for s in os.getenv('CHECKIN_PROXY_PREFERRED_SUBS', '1').split(',') if s.strip()
 )
 # 全部账号名，main() 启动时填。用来给每个号分一个互不重复的出口地区
 _account_roster: list[str] = []
