@@ -5,7 +5,7 @@
 
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Dict, List, Literal
 
 
@@ -26,8 +26,11 @@ class ProviderConfig:
 	# 平台每天几点刷新签到额度（本地时间，CI 里是北京时间）。到点前登录也拿不到钱，
 	# 白白多一次自动化请求，所以直接跳过：anyrouter 早 8 点，agentrouter 零点
 	checkin_reset_hour: int = 0
+	auth_mode: Literal['cookie', 'bearer'] = 'cookie'
 
 	def __post_init__(self):
+		if self.auth_mode not in ('cookie', 'bearer'):
+			raise ValueError('auth_mode must be cookie or bearer')
 		required_waf_cookies = set()
 		if self.waf_cookie_names and isinstance(self.waf_cookie_names, List):
 			for item in self.waf_cookie_names:
@@ -66,6 +69,7 @@ class ProviderConfig:
 			use_proxy=data.get('use_proxy', default_use_proxy),
 			persist_profile=data.get('persist_profile', default_persist_profile),
 			checkin_reset_hour=data.get('checkin_reset_hour', default_reset_hour),
+			auth_mode=data.get('auth_mode', defaults.auth_mode if defaults else 'cookie'),
 		)
 
 	def needs_waf_cookies(self) -> bool:
@@ -90,15 +94,10 @@ class AppConfig:
 			'anyrouter': ProviderConfig(
 				name='anyrouter',
 				domain='https://anyrouter.top',
-				login_path='/login',
-				sign_in_path='/api/user/sign_in',
-				user_info_path='/api/user/self',
-				api_user_key='new-api-user',
-				bypass_method='waf_cookies',
-				waf_cookie_names=['acw_tc', 'cdn_sec_tc', 'acw_sc__v2'],
-				use_proxy=False,
-				persist_profile=True,
+				login_path='/sign-in',
+				sign_in_path='/api/user/checkin',
 				checkin_reset_hour=8,
+				auth_mode='bearer',
 			),
 			'agentrouter': ProviderConfig(
 				name='agentrouter',
@@ -164,6 +163,7 @@ class AccountConfig:
 	password: str | None = None
 	# 覆盖 provider 的 use_proxy：某些账号被 WAF 按「账号 + 出口 IP」拉黑，必须直接走代理
 	use_proxy: bool | None = None
+	access_token: str | None = field(default=None, repr=False)
 
 	@classmethod
 	def from_dict(cls, data: dict, index: int) -> 'AccountConfig':
@@ -171,6 +171,7 @@ class AccountConfig:
 		provider = data.get('provider', 'anyrouter')
 		name = data.get('name', f'Account {index + 1}')
 		use_proxy = data.get('use_proxy')
+		access_token = data.get('access_token')
 
 		return cls(
 			cookies=data.get('cookies'),
@@ -180,6 +181,7 @@ class AccountConfig:
 			email=data.get('email'),
 			password=data.get('password'),
 			use_proxy=use_proxy if isinstance(use_proxy, bool) else None,
+			access_token=(access_token.strip() or None) if isinstance(access_token, str) else None,
 		)
 
 	def resolve_use_proxy(self, provider_use_proxy: bool) -> bool:
@@ -220,26 +222,20 @@ def load_accounts_config() -> list[AccountConfig] | None:
 				print(f'ERROR: Account {i + 1} configuration format is incorrect')
 				return None
 
-			if 'api_user' not in account_dict:
-				has_login = account_dict.get('email') and account_dict.get('password')
-				if not has_login:
-					print(
-						f'ERROR: Account {i + 1} missing required field (api_user) - only email+password login can omit it'
-					)
-					return None
-
-			has_cookies = 'cookies' in account_dict and account_dict['cookies']
-			has_login = account_dict.get('email') and account_dict.get('password')
-
-			if not has_cookies and not has_login:
-				print(f'ERROR: Account {i + 1} must have either cookies or email+password')
+			account = AccountConfig.from_dict(account_dict, i)
+			if not (
+				account.has_login_credentials()
+				or account.access_token
+				or (account.cookies and 'api_user' in account_dict)
+			):
+				print(f'ERROR: Account {i + 1} needs email+password, access_token, or cookies+api_user')
 				return None
 
 			if 'name' in account_dict and not account_dict['name']:
 				print(f'ERROR: Account {i + 1} name field cannot be empty')
 				return None
 
-			accounts.append(AccountConfig.from_dict(account_dict, i))
+			accounts.append(account)
 
 		return accounts
 	except Exception as e:

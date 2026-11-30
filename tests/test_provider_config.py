@@ -8,7 +8,7 @@ def test_builtin_provider_profile_persistence_defaults(monkeypatch):
 
 	config = AppConfig.load_from_env()
 
-	assert config.providers['anyrouter'].persist_profile is True
+	assert config.providers['anyrouter'].persist_profile is False
 	assert config.providers['agentrouter'].persist_profile is False
 
 

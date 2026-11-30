@@ -9,7 +9,9 @@
 
 ## 本 Fork 的改动
 
-Fork 自 [millylee/anyrouter-check-in](https://github.com/millylee/anyrouter-check-in)，在其基础上做了十三处改动，其余保持一致，上游更新可正常合并：
+Fork 自 [millylee/anyrouter-check-in](https://github.com/millylee/anyrouter-check-in)。
+
+**AnyRouter 新版签到（2026-11-30）**。脚本用邮箱密码登录新版面板，或使用面板访问令牌。每次先查服务端今天的签到状态，未签到才提交 `POST /api/user/checkin`，按接口返回的额度发通知。旧 Cookie 账号需要改用上述一种登录方式。账号配置见 [配置说明](config/README.md)。
 
 - **时间显示为北京时间** — workflow 里加了 `TZ: Asia/Shanghai`。上游用的是 runner 默认的 UTC，日志和通知里的时间会差 8 小时
 - **通知只在有意义时发** — 上游的规则是「余额一变就通知」，而账号在使用中余额一直在动，一天能收到 4 封。改成只在**签到真正拿到额度**或**有账号签到失败**时推送，正常一天一封
@@ -58,23 +60,7 @@ Fork 自 [millylee/anyrouter-check-in](https://github.com/millylee/anyrouter-che
 
 ### 2. 获取账号信息
 
-对于每个需要签到的账号，你需要获取：(可借助 [在线 Secrets 配置生成器](https://millylee.github.io/anyrouter-check-in/))
-
-1. **Cookies**: 用于身份验证
-2. **API User**: 用于请求头的 new-api-user 参数（自己配置其它平台时该值需要注意匹配）
-
-#### 获取 Cookies：
-
-1. 打开浏览器，访问 https://anyrouter.top/
-2. 登录你的账户
-3. 打开开发者工具 (F12)
-4. 切换到 "Application" 或 "存储" 选项卡
-5. 找到 "Cookies" 选项
-6. 复制所有 cookies
-
-#### 获取 API User：
-
-按照下方图片教程操作获得。
+AnyRouter 支持邮箱密码或面板访问令牌。没有密码的 OAuth 账号可在登录后从「安全与访问」创建令牌。AgentRouter 使用邮箱密码完成登录。配置字段和面板令牌权限见 [账号配置说明](config/README.md)。
 
 ### 3. 设置 GitHub Environment Secret
 
@@ -83,7 +69,7 @@ Fork 自 [millylee/anyrouter-check-in](https://github.com/millylee/anyrouter-che
 3. 新建一个名为 `production` 的环境
 4. 点击新建的 `production` 环境进入环境配置页
 5. 点击 "Add environment secret" 创建 secret：
-   - Name: `ANYROUTER_ACCOUNTS`
+   - Name: `CHECKIN_ACCOUNTS`
    - Value: 你的多账号配置数据
 
 ### 4. 多账号配置格式
@@ -108,8 +94,9 @@ Fork 自 [millylee/anyrouter-check-in](https://github.com/millylee/anyrouter-che
 
 **字段说明**：
 
-- `email` + `password`：推荐的浏览器登录方式，登录成功后会自动获取 cookies 与用户标识
-- `cookies`：兼容旧版的 session cookies 登录方式
+- `email` + `password`：通过浏览器登录网站
+- `access_token`：AnyRouter 控制台「安全与访问」中创建的面板访问令牌。填写后优先使用令牌
+- `cookies`：旧版自定义平台的 session cookies
 - `api_user`：session cookies 登录时用于请求头的 new-api-user 参数；邮箱密码登录可省略
 - `provider` (可选)：指定使用的服务商，默认为 `anyrouter`
 - `name` (可选)：自定义账号显示名称，用于通知和日志中标识账号
@@ -121,7 +108,7 @@ Fork 自 [millylee/anyrouter-check-in](https://github.com/millylee/anyrouter-che
 - 如果未提供 `name` 字段，会使用 `Account 1`、`Account 2` 等默认名称
 - `anyrouter` 与 `agentrouter` 配置已内置，无需填写
 
-如果使用 session cookies 登录，接下来获取 cookies 与 api_user 的值。
+对于仍支持 session cookie 的自定义平台，可以按以下方式获取 `cookies` 和 `api_user`。
 
 通过 F12 工具，切到 Application 面板，拿到 session 的值，最好重新登录下，该值 1 个月有效期，但有可能提前失效，失效后报 401 错误，到时请再重新获取。
 
@@ -157,31 +144,26 @@ Fork 自 [millylee/anyrouter-check-in](https://github.com/millylee/anyrouter-che
 
 ## 注意事项
 
-- 请确保每个账号的 cookies 和 API User 都是正确的
+- 各账号的凭据填写方式见 [账号配置说明](config/README.md)
 - 可以在 Actions 页面查看详细的运行日志
 - 支持部分账号失败，只要有账号成功签到，整个任务就不会失败
-- 报 401 错误，请重新获取 cookies，理论 1 个月失效，但有 Bug，详见 [#6](https://github.com/millylee/anyrouter-check-in/issues/6)
+- AnyRouter 读取余额报 401 时，检查面板访问令牌是否仍有效。旧版自定义平台遇到 401 时，检查 session cookie
 - 请求 200，但出现 Error 1040（08004）：Too many connections，官方数据库问题，目前已修复，但遇到几次了，详见 [#7](https://github.com/millylee/anyrouter-check-in/issues/7)
 
 ## 配置示例
 
-### 基础配置（向后兼容）
+### 基础配置
 
 假设你有两个账号需要签到，不指定 provider 时默认使用 anyrouter：
 
 ```json
 [
   {
-    "cookies": {
-      "session": "abc123session"
-    },
-    "api_user": "user123"
+    "email": "account1@example.com",
+    "password": "account1_password"
   },
   {
-    "cookies": {
-      "session": "xyz789session"
-    },
-    "api_user": "user456"
+    "access_token": "nap_请替换为面板访问令牌"
   }
 ]
 ```
@@ -195,18 +177,14 @@ Fork 自 [millylee/anyrouter-check-in](https://github.com/millylee/anyrouter-che
   {
     "name": "AnyRouter 主账号",
     "provider": "anyrouter",
-    "cookies": {
-      "session": "abc123session"
-    },
-    "api_user": "user123"
+    "email": "account1@example.com",
+    "password": "account1_password"
   },
   {
     "name": "AgentRouter 备用",
     "provider": "agentrouter",
-    "cookies": {
-      "session": "xyz789session"
-    },
-    "api_user": "user456"
+    "email": "account2@example.com",
+    "password": "account2_password"
   }
 ]
 ```
@@ -262,8 +240,9 @@ Fork 自 [millylee/anyrouter-check-in](https://github.com/millylee/anyrouter-che
 **字段说明**：
 
 - `domain` (必需)：服务商的域名
-- `login_path` (可选)：登录页面路径，默认为 `/login`（仅在 `bypass_method` 为 `"waf_cookies"` 时使用）
+- `login_path` (可选)：浏览器访问的登录页面路径，自定义平台默认为 `/login`
 - `sign_in_path` (可选)：签到 API 路径，默认为 `/api/user/sign_in`
+- `auth_mode` (可选)：默认为 `cookie`。新版面板可配置 `bearer`，用临时浏览器和面板令牌读取余额，并在同一个签到路径上先 GET 再 POST
 - `user_info_path` (可选)：用户信息 API 路径，默认为 `/api/user/self`
 - `api_user_key` (可选)：API 用户标识请求头名称，默认为 `new-api-user`
 - `bypass_method` (可选)：WAF 绕过方法
@@ -290,8 +269,9 @@ Fork 自 [millylee/anyrouter-check-in](https://github.com/millylee/anyrouter-che
 **内置配置说明**：
 
 - `anyrouter`：
-  - `bypass_method: "waf_cookies"`（需要先获取 WAF cookies，然后执行签到）
-  - `sign_in_path: "/api/user/sign_in"`
+  - `auth_mode: "bearer"`
+  - `login_path: "/sign-in"`
+  - `sign_in_path: "/api/user/checkin"`（如在 `PROVIDERS` 中显式配置过旧路径，请删除旧路径或更新）
   - `checkin_reset_hour: 8`（早 8 点才刷新额度；实际起签时间取它和 `CHECKIN_START_HOUR` 里更晚的那个）
 - `agentrouter`：
   - `bypass_method: "waf_cookies"`（需要获取 `acw_tc`）
@@ -404,7 +384,8 @@ PROVIDERS={"agentrouter":{"use_proxy":true}}
 # 安装所有依赖
 uv sync --dev
 
-# 安装 CloakBrowser 浏览器
+# 安装 AnyRouter 使用的 Chromium 和 AgentRouter 使用的 CloakBrowser
+uv run python -m playwright install --no-shell chromium
 uv run python -m cloakbrowser install
 # 如需使用本地浏览器，可设置 CLOAKBROWSER_BINARY_PATH=/path/to/browser
 

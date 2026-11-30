@@ -22,6 +22,8 @@ if hasattr(sys.stderr, 'reconfigure'):
 import httpx
 from cloakbrowser import launch_async
 from dotenv import load_dotenv
+from playwright.async_api import Error as BrowserError
+from playwright.async_api import Page
 
 from utils.browser import (
 	BrowserLoginResult,
@@ -37,8 +39,9 @@ from utils.browser import (
 	verify_browser_login,
 	wait_for_waf_ready,
 )
-from utils.config import AccountConfig, AppConfig, load_accounts_config
+from utils.config import AccountConfig, AppConfig, ProviderConfig, load_accounts_config
 from utils.debug import debug_print, is_debug_enabled
+from utils.new_api import PanelApiError, open_panel_session, request_panel_data
 from utils.notify import notify
 from utils.proxy import get_playwright_proxy, get_proxy_server
 
@@ -47,6 +50,7 @@ load_dotenv()
 BALANCE_HASH_FILE = 'balance_hash.txt'
 # 今日到账基线：跨运行记住每个账号今天有没有真的拿到额度
 CHECK_IN_STATE_FILE = 'checkin_state.json'
+QUOTA_PER_DOLLAR = 500000
 
 # 两个平台的账号攒在一封通知里，标题和平台名都别只写 AnyRouter 一个。
 # provider 键是小写的配置键，展示时换成平台官方写法；自定义 provider 没有映射就原样输出
@@ -347,13 +351,16 @@ def observe_balance(state: dict, account_name: str, totals: list[float]) -> floa
 	return 0.0
 
 
-def skip_reason_today(record: dict, provider_config, now_hour: int) -> str | None:
+def skip_reason_today(record: dict, provider_config: ProviderConfig, now_hour: int) -> str | None:
 	"""当天是否该跳过这个账号，返回跳过原因；None 表示照常处理
 
 	平台把「自动化刷量」写进了封禁条款，而签到额度一天只发一次：钱到手之后再登录，
 	既拿不到东西，又多留一条自动化痕迹。所以能不发请求就不发，把频率压到和手动一致。
 	"""
-	if record.get('reward', 0) > 0.01:
+	if provider_config.auth_mode == 'bearer':
+		if record.get('checked_in') is True and balance_read_today(record):
+			return '今日已签到'
+	elif record.get('reward', 0) > 0.01:
 		return '今日额度已到账'
 
 	reset_hour = provider_config.checkin_reset_hour
@@ -420,11 +427,14 @@ def session_cookie_days_left(session: str) -> int | None:
 	return SESSION_COOKIE_LIFETIME_DAYS - age
 
 
-def cookie_expiry_warnings(accounts: list) -> list[str]:
+def cookie_expiry_warnings(accounts: list, app_config: AppConfig | None = None) -> list[str]:
 	"""挑出 cookie 快过期的账号。邮箱密码账号每次登录都换新 cookie，不用管"""
 	warnings = []
 	for i, account in enumerate(accounts):
 		if account.has_login_credentials():
+			continue
+		provider = app_config.get_provider(account.provider) if app_config else None
+		if provider and provider.auth_mode == 'bearer':
 			continue
 		session = parse_cookies(account.cookies).get('session')
 		if not session:
@@ -587,6 +597,17 @@ async def login_with_credentials(
 		return None
 
 
+def format_user_balance(user_data: dict) -> dict:
+	quota = round(user_data.get('quota', 0) / QUOTA_PER_DOLLAR, 2)
+	used_quota = round(user_data.get('used_quota', 0) / QUOTA_PER_DOLLAR, 2)
+	return {
+		'success': True,
+		'quota': quota,
+		'used_quota': used_quota,
+		'display': f':money: Current balance: ${quota}, Used: ${used_quota}',
+	}
+
+
 def get_user_info(client, headers, user_info_url: str):
 	"""获取用户信息"""
 	try:
@@ -595,15 +616,7 @@ def get_user_info(client, headers, user_info_url: str):
 		if response.status_code == 200:
 			data = response.json()
 			if data.get('success'):
-				user_data = data.get('data', {})
-				quota = round(user_data.get('quota', 0) / 500000, 2)
-				used_quota = round(user_data.get('used_quota', 0) / 500000, 2)
-				return {
-					'success': True,
-					'quota': quota,
-					'used_quota': used_quota,
-					'display': f':money: Current balance: ${quota}, Used: ${used_quota}',
-				}
+				return format_user_balance(data.get('data', {}))
 		return {'success': False, 'error': f'Failed to get user info: HTTP {response.status_code}'}
 	except Exception as e:
 		return {'success': False, 'error': f'Failed to get user info: {str(e)[:50]}...'}
@@ -644,6 +657,78 @@ def get_user_info_after_check_in(client, headers, user_info_url: str, account_na
 		)
 
 	return user_info
+
+
+async def read_panel_balance(page: Page, url: str, token: str) -> dict:
+	data = await request_panel_data(page, url, token, '读取余额')
+	if type(data.get('quota')) is not int or type(data.get('used_quota')) is not int:
+		raise PanelApiError('面板返回的余额字段格式异常')
+	return format_user_balance(data)
+
+
+async def panel_checked_in_today(page: Page, url: str, token: str) -> bool:
+	data = await request_panel_data(page, url, token, '读取签到状态')
+	stats = data.get('stats')
+	checked = stats.get('checked_in_today') if isinstance(stats, dict) else None
+	if not isinstance(checked, bool):
+		raise PanelApiError('面板返回的签到状态格式异常')
+	return checked
+
+
+async def check_in_with_panel(
+	account: AccountConfig, account_name: str, provider: ProviderConfig, *, use_proxy: bool
+) -> tuple[bool, dict | None, dict]:
+	before = None
+	domain = provider.domain.rstrip('/')
+	try:
+		if not account.access_token and not account.has_login_credentials():
+			raise PanelApiError(
+				'新版 AnyRouter 登录需要邮箱和密码，或面板访问令牌（access_token）。旧 session Cookie 已失效'
+			)
+		if not provider.sign_in_path:
+			raise PanelApiError('新版面板签到缺少 sign_in_path 配置')
+		user_url = f'{domain}{provider.user_info_path}'
+		checkin_url = f'{domain}{provider.sign_in_path}'
+		status_url = f'{checkin_url}?month={datetime.now():%Y-%m}'
+		async with open_panel_session(account, account_name, provider, use_proxy=use_proxy) as (page, token):
+			before = await read_panel_balance(page, user_url, token)
+			if await panel_checked_in_today(page, status_url, token):
+				print(f'[SUCCESS] {account_name}: 今日已签到')
+				return True, before, {**before, 'checkin_reward': 0.0}
+
+			try:
+				data = await request_panel_data(page, checkin_url, token, '签到', method='POST')
+			except PanelApiError as exc:
+				if exc.already_checked and await panel_checked_in_today(page, status_url, token):
+					print(f'[SUCCESS] {account_name}: 今日已签到')
+					try:
+						after = await read_panel_balance(page, user_url, token)
+					except PanelApiError as balance_error:
+						after = {'success': False, 'error': str(balance_error)}
+					return True, before, {**after, 'checkin_reward': 0.0}
+				raise
+
+			awarded = data.get('quota_awarded')
+			if type(awarded) is not int or awarded < 0:
+				raise PanelApiError('签到响应缺少有效的奖励额度')
+			reward = round(awarded / QUOTA_PER_DOLLAR, 2)
+			print(f'[SUCCESS] {account_name}: 签到获得 +${reward:.2f}')
+			before_total = before['quota'] + before['used_quota']
+			after = {'success': False}
+			for _ in range(max(1, CHECK_IN_SETTLE_ATTEMPTS)):
+				await asyncio.sleep(max(0, CHECK_IN_SETTLE_DELAY_S))
+				try:
+					after = await read_panel_balance(page, user_url, token)
+				except PanelApiError as exc:
+					after['error'] = str(exc)
+					break
+				if after['quota'] + after['used_quota'] >= before_total + reward - 0.01:
+					break
+			return True, before, {**after, 'checkin_reward': reward}
+	except (PanelApiError, BrowserError) as exc:
+		error = str(exc) if isinstance(exc, PanelApiError) else '面板或 Chromium 无法打开，请检查浏览器安装和站点访问'
+		print(f'[FAILED] {account_name}: {error}')
+		return False, before, {**(before or {'success': False}), 'error': error}
 
 
 async def prepare_cookies(
@@ -802,6 +887,8 @@ def format_check_in_notification(detail: dict, today_record: dict | None = None,
 		else:
 			# 本次没到账，但今天早些时候已经到账了，别写成像失败的样子
 			lines.append(f'  今日额度已到账 +${today_record["reward"]:.2f}{when}，本次运行未再到账')
+	elif detail.get('already_checked'):
+		lines.append('  今日已签到')
 	else:
 		# 今天从没观测到额度到账，这才是需要留意的情况
 		lines.append('  今日尚未观测到额度到账')
@@ -832,6 +919,9 @@ async def check_in_account(account: AccountConfig, account_index: int, app_confi
 	use_proxy = account.resolve_use_proxy(provider_config.use_proxy)
 	if use_proxy != provider_config.use_proxy:
 		print(f'[INFO] {account_name}: Proxy forced by account config -> {"enabled" if use_proxy else "disabled"}')
+
+	if provider_config.auth_mode == 'bearer':
+		return await check_in_with_panel(account, account_name, provider_config, use_proxy=use_proxy)
 
 	# 走代理的账号先轮换出口节点，避免多账号同 IP 连续请求被限流
 	if use_proxy:
@@ -1082,37 +1172,36 @@ async def main():
 
 		try:
 			success, user_info_before, user_info_after = await check_in_account(account, i, app_config)
+			panel_provider = provider_config is not None and provider_config.auth_mode == 'bearer'
+			confirmed_reward = user_info_after.get('checkin_reward') if panel_provider and user_info_after else None
 			if success:
 				success_count += 1
-
-			should_notify_this_account = False
-
-			if not success:
-				should_notify_this_account = True
+			else:
 				need_notify = True
-				account_name = account.get_display_name(i)
-				print(f'[NOTIFY] {account_name} failed, will send notification')
+				print(f'[NOTIFY] {display_name} failed, will send notification')
 
+			credited = 0.0
+			if confirmed_reward is not None:
+				record['checked_in'] = True
+				credited = confirmed_reward
 			if user_info_after and user_info_after.get('success'):
-				current_quota = user_info_after['quota']
-				current_used = user_info_after['used_quota']
-				current_balances[account_key] = {'quota': current_quota, 'used': current_used}
+				after_quota = user_info_after['quota']
+				after_used = user_info_after['used_quota']
+				current_balances[account_key] = {'quota': after_quota, 'used': after_used}
 
 				if user_info_before and user_info_before.get('success'):
 					before_quota = user_info_before['quota']
 					before_used = user_info_before['used_quota']
-					after_quota = user_info_after['quota']
-					after_used = user_info_after['used_quota']
 
 					total_before = before_quota + before_used
 					total_after = after_quota + after_used
 
-					check_in_reward = total_after - total_before
+					check_in_reward = credited if panel_provider else total_after - total_before
 					usage_increase = after_used - before_used
 					balance_change = after_quota - before_quota
 
 					account_check_in_details[account_key] = {
-						'name': account.get_display_name(i),
+						'name': display_name,
 						'before_quota': before_quota,
 						'before_used': before_used,
 						'after_quota': after_quota,
@@ -1121,27 +1210,35 @@ async def main():
 						'usage_increase': usage_increase,
 						'balance_change': balance_change,
 						'success': success,
+						'already_checked': confirmed_reward == 0,
 					}
 
 					# 记下余额，当天后续运行跳过时拿它填通知
 					remember_balance(record, after_quota, after_used)
 
-					# 到账既可能发生在本次运行内，也可能在上次运行之后（登录动作就会触发签到），
-					# 两种都表现为总额高过基线，所以拿本次两次读数一起跟基线比
-					credited = observe_balance(daily_state, display_name, [total_before, total_after])
-					if credited > 0.01:
-						record_daily_reward(daily_state, display_name, credited)
-						credited_this_run[display_name] = credited_this_run.get(display_name, 0.0) + credited
-						print(f'[STATE] {display_name}: +${credited:.2f} credited today')
+					if panel_provider:
+						record['max_total'] = round(total_after, 2)
+					else:
+						# 旧版平台可能在两次运行之间发放奖励，仍然与历史余额基线比较。
+						credited = observe_balance(daily_state, display_name, [total_before, total_after])
+			elif confirmed_reward is not None:
+				record.pop('balance_at', None)
+				result = f'签到获得 +${confirmed_reward:.2f}' if confirmed_reward else '今日已签到'
+				notification_content.append(f'[SUCCESS] {display_name}\n{result}，暂未读到签到后余额')
+				need_notify = True
 
-			if should_notify_this_account:
-				account_name = account.get_display_name(i)
-				status = '[SUCCESS]' if success else '[FAIL]'
-				account_result = f'{status} {account_name}'
-				if user_info_after and user_info_after.get('success'):
-					account_result += f'\n{user_info_after["display"]}'
-				elif user_info_after:
-					account_result += f'\n{user_info_after.get("error", "Unknown error")}'
+			if credited > 0.01:
+				record_daily_reward(daily_state, display_name, credited)
+				credited_this_run[display_name] = credited_this_run.get(display_name, 0.0) + credited
+				print(f'[STATE] {display_name}: +${credited:.2f} credited today')
+
+			if not success:
+				account_result = f'[FAIL] {display_name}'
+				if user_info_after:
+					if user_info_after.get('success'):
+						account_result += f'\n{user_info_after["display"]}'
+					if user_info_after.get('error'):
+						account_result += f'\n{user_info_after["error"]}'
 				notification_content.append(account_result)
 
 		except Exception as e:
@@ -1178,7 +1275,7 @@ async def main():
 
 	# cookie 快到期就主动提醒：邮箱密码账号每次登录换新值不用管，cookie 账号得手动换，
 	# 等它 401 失败了才发现就已经漏签了。放在通知最前面，别被账号明细淹掉
-	cookie_warnings = cookie_expiry_warnings(accounts)
+	cookie_warnings = cookie_expiry_warnings(accounts, app_config)
 	for warning in cookie_warnings:
 		print(warning)
 	if cookie_warnings:

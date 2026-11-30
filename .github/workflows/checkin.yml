@@ -84,10 +84,11 @@ jobs:
         restore-keys: |
           ${{ runner.os }}-cloakbrowser-
 
-    - name: 安装 CloakBrowser
+    - name: 安装签到浏览器
       run: |
+        uv run python -m playwright install --no-shell chromium
         uv run python -m cloakbrowser install
-        echo "✅ CloakBrowser 安装完成"
+        echo "✅ 浏览器安装完成"
 
     - name: 恢复余额历史缓存
       uses: actions/cache@v5

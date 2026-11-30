@@ -37,8 +37,10 @@ for i, acc in enumerate(data, 1):
     name = acc.get('name', f'第{i}个')
     has_login = acc.get('email') and acc.get('password')
     has_cookie = acc.get('cookies') and acc.get('api_user')
-    if not has_login and not has_cookie:
-        sys.exit(f'账号 {name}: 需要 email+password，或 cookies+api_user，两者至少有一组')
+    token = acc.get('access_token')
+    has_token = isinstance(token, str) and token.strip()
+    if not (has_login or has_cookie or has_token):
+        sys.exit(f'账号 {name}: 需要 email+password、access_token 或 cookies+api_user')
 
 print(json.dumps(data, ensure_ascii=False, separators=(',', ':')))
 PY
