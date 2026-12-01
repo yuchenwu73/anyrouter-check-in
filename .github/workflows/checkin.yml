@@ -63,17 +63,27 @@ jobs:
         uv sync --frozen
         echo "✅ 环境初始化完成"
 
-    - name: 安装系统依赖
+    - name: 准备浏览器虚拟显示
       timeout-minutes: 8
       run: |
-        # apt 源偶尔会挂死（观测到一次拖满 6 小时上限），限时并重试一次
-        for attempt in 1 2; do
-          if timeout 180 sudo apt-get update; then break; fi
-          echo "[WARN] apt-get update 第 ${attempt} 次失败，10 秒后重试"
-          sleep 10
-        done
-        sudo apt-get install -y xvfb fonts-noto-color-emoji fonts-freefont-ttf fonts-unifont \
-          fonts-ipafont-gothic fonts-wqy-zenhei fonts-tlwg-loma-otf
+        if command -v xvfb-run >/dev/null && xvfb-run -a true; then
+          echo "Runner 预装的 Xvfb 已就绪"
+          exit 0
+        fi
+        sudo apt-get -o Acquire::Retries=3 update
+        sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends xvfb xauth
+        xvfb-run -a true
+
+    - name: 准备中文调试截图字体
+      if: env.DEBUG_MODE == 'true'
+      continue-on-error: true
+      timeout-minutes: 2
+      run: |
+        if [[ -n "$(fc-list :lang=zh family)" ]]; then
+          exit 0
+        fi
+        sudo apt-get -o Acquire::Retries=2 update
+        sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends fonts-wqy-zenhei
 
     - name: 缓存 CloakBrowser 二进制
       uses: actions/cache@v5
