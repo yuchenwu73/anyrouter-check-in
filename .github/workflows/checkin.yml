@@ -29,7 +29,7 @@ jobs:
   checkin:
     # 勾了「只发测试通知」时整条签到链路都不跑，免得为看一眼排版白登录一遍账号
     if: github.event.inputs.test_notify != 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     environment: production
     # 兜底：整个任务最多跑 40 分钟。默认上限是 6 小时，某个步骤挂死会白烧一次运行且不发通知
     timeout-minutes: 40
