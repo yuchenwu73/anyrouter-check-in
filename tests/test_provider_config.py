@@ -73,6 +73,8 @@ def test_account_ignores_non_boolean_proxy_setting():
 	account = AccountConfig.from_dict({'name': 'weird', 'cookies': {'session': 's'}, 'use_proxy': 'yes'}, 0)
 
 	assert account.resolve_use_proxy(False) is False
+
+
 def test_builtin_providers_carry_their_quota_reset_hour(monkeypatch):
 	monkeypatch.delenv('PROVIDERS', raising=False)
 
@@ -92,7 +94,9 @@ def test_custom_provider_reset_hour_defaults_to_midnight(monkeypatch):
 
 
 def test_provider_reset_hour_can_override_builtin(monkeypatch):
-	monkeypatch.setenv('PROVIDERS', json.dumps({'anyrouter': {'domain': 'https://anyrouter.top', 'checkin_reset_hour': 6}}))
+	monkeypatch.setenv(
+		'PROVIDERS', json.dumps({'anyrouter': {'domain': 'https://anyrouter.top', 'checkin_reset_hour': 6}})
+	)
 
 	config = AppConfig.load_from_env()
 

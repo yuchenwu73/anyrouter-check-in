@@ -53,13 +53,17 @@ def test_absurd_timestamps_are_rejected_rather_than_warned_about():
 
 
 def test_a_fresh_cookie_raises_no_warning():
-	accounts = [AccountConfig.from_dict({'name': 'L站小号', 'cookies': {'session': make_session(3)}, 'api_user': '1'}, 0)]
+	accounts = [
+		AccountConfig.from_dict({'name': 'L站小号', 'cookies': {'session': make_session(3)}, 'api_user': '1'}, 0)
+	]
 
 	assert cookie_expiry_warnings(accounts) == []
 
 
 def test_a_cookie_near_its_end_gets_flagged():
-	accounts = [AccountConfig.from_dict({'name': 'L站小号', 'cookies': {'session': make_session(27)}, 'api_user': '1'}, 0)]
+	accounts = [
+		AccountConfig.from_dict({'name': 'L站小号', 'cookies': {'session': make_session(27)}, 'api_user': '1'}, 0)
+	]
 
 	warnings = cookie_expiry_warnings(accounts)
 
@@ -69,7 +73,9 @@ def test_a_cookie_near_its_end_gets_flagged():
 
 
 def test_an_already_expired_cookie_says_so():
-	accounts = [AccountConfig.from_dict({'name': 'L站小号', 'cookies': {'session': make_session(34)}, 'api_user': '1'}, 0)]
+	accounts = [
+		AccountConfig.from_dict({'name': 'L站小号', 'cookies': {'session': make_session(34)}, 'api_user': '1'}, 0)
+	]
 
 	warnings = cookie_expiry_warnings(accounts)
 

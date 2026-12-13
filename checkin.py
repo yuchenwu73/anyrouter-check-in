@@ -95,15 +95,13 @@ PROXY_SKIP_KEYWORDS = (
 	'星链',
 )
 # 每个账号锁定一个地区，只从这几个里挑：延迟低，浏览器登录不容易超时
-#（实测欧美/南美节点会 Page.goto timeout，冷门地区只留作全都不通时的兜底）
+# （实测欧美/南美节点会 Page.goto timeout，冷门地区只留作全都不通时的兜底）
 PROXY_PREFERRED_REGIONS = ('香港', '台湾', '新加坡', '日本', '韩国')
 # 有的订阅用英文缩写标地区（'🇭🇰HK 01'），映射成中文才能和别家订阅归到同一个地区
 PROXY_REGION_ALIASES = {'HK': '香港', 'TW': '台湾', 'SG': '新加坡', 'JP': '日本', 'KR': '韩国'}
 # 按 [subN] 订阅编号选择主节点，默认优先使用第一条订阅。
 # 其余订阅只在主订阅节点不可用时兜底。设成空则所有订阅一视同仁。
-PROXY_PREFERRED_SUBS = tuple(
-	s.strip() for s in os.getenv('CHECKIN_PROXY_PREFERRED_SUBS', '1').split(',') if s.strip()
-)
+PROXY_PREFERRED_SUBS = tuple(s.strip() for s in os.getenv('CHECKIN_PROXY_PREFERRED_SUBS', '1').split(',') if s.strip())
 # 全部账号名，main() 启动时填。用来给每个号分一个互不重复的出口地区
 _account_roster: list[str] = []
 # 某账号本次运行已经挪过几个节点。同一个号频繁换 IP 本身就可疑，只在探测不通时才往后挪
@@ -189,11 +187,7 @@ def rotate_proxy_node(account_name: str, probe_url: str = 'https://www.gstatic.c
 	try:
 		with httpx.Client(timeout=10) as client:
 			info = client.get(f'{PROXY_CONTROLLER}/proxies/CHECKIN').json()
-			nodes = [
-				n
-				for n in info.get('all', [])
-				if n != 'AUTO' and not any(kw in n for kw in PROXY_SKIP_KEYWORDS)
-			]
+			nodes = [n for n in info.get('all', []) if n != 'AUTO' and not any(kw in n for kw in PROXY_SKIP_KEYWORDS)]
 			if not nodes:
 				return
 			candidates = candidate_nodes_for(account_name, nodes)
@@ -213,8 +207,7 @@ def rotate_proxy_node(account_name: str, probe_url: str = 'https://www.gstatic.c
 					return
 				except Exception as e:
 					print(
-						f'[PROXY] {account_name}: node "{target}" cannot reach target '
-						f'({type(e).__name__}), trying next'
+						f'[PROXY] {account_name}: node "{target}" cannot reach target ({type(e).__name__}), trying next'
 					)
 			# 全部探测失败则回退自动选择
 			client.put(f'{PROXY_CONTROLLER}/proxies/CHECKIN', json={'name': 'AUTO'})
@@ -781,7 +774,9 @@ async def prepare_cookies(
 			if waf_cookies:
 				break
 			if attempt < WAF_COOKIE_ATTEMPTS:
-				print(f'[RETRY] {account_name}: WAF cookies attempt {attempt}/{WAF_COOKIE_ATTEMPTS} failed, switching node')
+				print(
+					f'[RETRY] {account_name}: WAF cookies attempt {attempt}/{WAF_COOKIE_ATTEMPTS} failed, switching node'
+				)
 				rotate_proxy_node(account_name, provider_config.domain)
 		if not waf_cookies:
 			print(f'[FAILED] {account_name}: Unable to get WAF cookies')
@@ -885,7 +880,9 @@ def format_check_in_notification(
 		when = f'（{landed_at} 观测到）' if landed_at else ''
 		lines = [f'[CHECK-IN] {detail["name"]}', '  ━━━━━━━━━━━━━━━━━━━━']
 		if 'after_quota' in detail:
-			lines.append(f'     余额: ${detail["after_quota"]:.2f}  |  累计消耗: ${detail["after_used"]:.2f}（当日记录值）')
+			lines.append(
+				f'     余额: ${detail["after_quota"]:.2f}  |  累计消耗: ${detail["after_used"]:.2f}（当日记录值）'
+			)
 			lines.append('  ━━━━━━━━━━━━━━━━━━━━')
 		if reward > 0.01:
 			lines.append(f'  今日额度已到账 +${reward:.2f}{when}，当日不再重复登录')
