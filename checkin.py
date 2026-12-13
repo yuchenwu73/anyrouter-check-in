@@ -13,6 +13,7 @@ import shutil
 import sys
 import time
 from datetime import datetime
+from typing import TypedDict
 
 if hasattr(sys.stdout, 'reconfigure'):
 	sys.stdout.reconfigure(line_buffering=True)
@@ -157,7 +158,7 @@ def candidate_nodes_for(account_name: str, nodes: list[str]) -> list[str]:
 
 	# 各地区轮流出一个节点，铺成一条队列。这样前几个账号自然落在不同地区；账号比地区
 	# 多时也只是回到某个地区的下一个节点，不会两个号共用同一个出口 IP
-	queue = []
+	queue: list[str] = []
 	for i in range(max(len(groups[r]) for r in home_pool)):
 		queue.extend(groups[r][i] for r in home_pool if i < len(groups[r]))
 
@@ -267,14 +268,46 @@ ACCOUNT_RENAMES = {
 }
 
 
-def load_daily_state() -> dict:
+class AccountRecord(TypedDict, total=False):
+	max_total: float
+	quota: float
+	used: float
+	balance_at: str
+	reward: float
+	at: str
+	checked_in: bool
+	checked_before_reset: bool
+	attempts: int  # 旧版缓存字段
+
+
+class BalanceHistory(TypedDict):
+	accounts: dict[str, AccountRecord]
+
+
+class DailyState(BalanceHistory):
+	date: str
+
+
+def _carry_over_balance(previous: dict) -> AccountRecord:
+	"""跨天只保留余额基线及旧读数，兼容只有 max_total 的早期缓存。"""
+	record: AccountRecord = {'max_total': previous['max_total']}
+	if 'quota' in previous:
+		record['quota'] = previous['quota']
+	if 'used' in previous:
+		record['used'] = previous['used']
+	if 'balance_at' in previous:
+		record['balance_at'] = previous['balance_at']
+	return record
+
+
+def load_daily_state() -> DailyState:
 	"""加载今日到账基线，跨天自动重置
 
 	单次运行的余额 delta 说明不了「今天签没签上」：额度可能是更早那次运行拿到的，
 	也可能是在两次运行的间隙里到账的（邮箱密码登录会先跑一遍浏览器登录，
 	等脚本读「签到前」余额时钱已经进来了）。所以这里既存当日奖励，也存余额基线。
 	"""
-	state: dict = {'date': today_key(), 'accounts': {}}
+	state: DailyState = {'date': today_key(), 'accounts': {}}
 	try:
 		if os.path.exists(CHECK_IN_STATE_FILE):
 			with open(CHECK_IN_STATE_FILE, 'r', encoding='utf-8') as f:
@@ -285,10 +318,8 @@ def load_daily_state() -> dict:
 					credited = sum(1 for r in state['accounts'].values() if r.get('reward', 0) > 0.01)
 					print(f'[STATE] Daily baseline loaded: {credited} account(s) credited today')
 				else:
-					# 跨天只清零当日奖励和尝试次数，余额基线要留着，否则认不出间隙里到账的额度。
-					# quota/used 连日期戳一起留，靠 balance_read_today 按日期判定它已经过期
 					state['accounts'] = {
-						name: {k: rec[k] for k in ('max_total', 'quota', 'used', 'balance_at') if k in rec}
+						name: _carry_over_balance(rec)
 						for name, rec in saved['accounts'].items()
 						if isinstance(rec, dict) and 'max_total' in rec
 					}
@@ -304,7 +335,7 @@ def load_daily_state() -> dict:
 	return state
 
 
-def save_daily_state(state: dict) -> None:
+def save_daily_state(state: DailyState) -> None:
 	"""保存今日到账基线"""
 	try:
 		with open(CHECK_IN_STATE_FILE, 'w', encoding='utf-8') as f:
@@ -313,15 +344,15 @@ def save_daily_state(state: dict) -> None:
 		print(f'[WARN] Failed to save daily state: {e}')
 
 
-def record_daily_reward(state: dict, account_name: str, reward: float) -> dict:
+def record_daily_reward(state: DailyState, account_name: str, reward: float) -> AccountRecord:
 	"""把到账额度累加进今日基线，观测时间保留最早一次"""
-	record: dict = state['accounts'].setdefault(account_name, {})
+	record = state['accounts'].setdefault(account_name, {})
 	record['reward'] = round(record.get('reward', 0.0) + reward, 2)
 	record['at'] = record.get('at') or datetime.now().strftime('%H:%M:%S')
 	return record
 
 
-def observe_balance(state: dict, account_name: str, totals: list[float]) -> float:
+def observe_balance(state: DailyState, account_name: str, totals: list[float]) -> float:
 	"""对比余额基线，返回本次新观测到的到账额度，同时抬高基线
 
 	基线取「观测到的最大总额」而不是上次运行的读数。总额（余额 + 累计消耗）只会
@@ -329,7 +360,7 @@ def observe_balance(state: dict, account_name: str, totals: list[float]) -> floa
 	短暂偏低；拿上次读数当基线，就会把这个恢复过程误判成一笔到账。
 	"""
 	observed = max(totals)
-	record: dict = state['accounts'].setdefault(account_name, {})
+	record = state['accounts'].setdefault(account_name, {})
 	baseline = record.get('max_total')
 
 	if baseline is None:
@@ -350,7 +381,7 @@ def observe_balance(state: dict, account_name: str, totals: list[float]) -> floa
 
 
 def skip_reason_today(
-	record: dict, provider_config: ProviderConfig, now_hour: int, *, manual: bool = False
+	record: AccountRecord, provider_config: ProviderConfig, now_hour: int, *, manual: bool = False
 ) -> str | None:
 	"""返回跳过原因。手动运行允许提前查询面板，仍由服务端判断能否签到。"""
 	reset_hour = provider_config.checkin_reset_hour
@@ -372,7 +403,7 @@ def skip_reason_today(
 	return None
 
 
-def remember_balance(record: dict, quota: float, used: float) -> None:
+def remember_balance(record: AccountRecord, quota: float, used: float) -> None:
 	"""记下最近一次读到的余额，供当天后续跳过时填通知
 
 	带上日期戳：跨天时 load_daily_state 会保留 quota/used（认间隙到账要用），
@@ -383,7 +414,7 @@ def remember_balance(record: dict, quota: float, used: float) -> None:
 	record['balance_at'] = today_key()
 
 
-def balance_read_today(record: dict) -> dict | None:
+def balance_read_today(record: AccountRecord) -> AccountRecord | None:
 	"""取当天记下的余额读数，不是当天的（或没有日期戳的旧缓存）返回 None"""
 	if 'quota' not in record or 'used' not in record:
 		return None
@@ -577,7 +608,7 @@ async def login_with_credentials(
 
 		cookies = await context.cookies()
 		all_cookies = {
-			cookie.get('name'): cookie.get('value') for cookie in cookies if cookie.get('name') and cookie.get('value')
+			cookie['name']: cookie['value'] for cookie in cookies if cookie.get('name') and cookie.get('value')
 		}
 		api_user = str(user_profile['id']) if user_profile.get('id') is not None else None
 
@@ -802,7 +833,7 @@ def execute_check_in(client, account_name: str, provider_config, headers: dict):
 		return False
 
 
-def summarize_provider_balances(accounts: list, current_balances: dict, daily_state: dict) -> list[str]:
+def summarize_provider_balances(accounts: list, current_balances: dict, daily_state: BalanceHistory) -> list[str]:
 	"""按平台汇总当前余额，返回放在通知最前面的总览行
 
 	余额优先用本次运行读到的实时值；本次没发请求的账号（跳过/失败）回落到状态文件里
@@ -843,7 +874,9 @@ def summarize_provider_balances(accounts: list, current_balances: dict, daily_st
 	return lines
 
 
-def format_check_in_notification(detail: dict, today_record: dict | None = None, credited_this_run: bool = False) -> str:
+def format_check_in_notification(
+	detail: dict, today_record: AccountRecord | None = None, credited_this_run: bool = False
+) -> str:
 	"""格式化签到通知消息"""
 	if detail.get('skipped'):
 		# 本次没发请求（风控），余额是当天早先记下的读数，不是实时值

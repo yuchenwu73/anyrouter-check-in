@@ -9,14 +9,14 @@ import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal, Protocol
 
 from utils.debug import debug_print, is_debug_enabled
 from utils.popups import dismiss_popups, setup_popup_guard
 from utils.proxy import get_playwright_proxy
 
 if TYPE_CHECKING:
-	from playwright.async_api import BrowserContext, Locator, Page
+	from playwright.async_api import Browser, BrowserContext, Cookie, Locator, Page
 
 EMAIL_LOGIN_BUTTON_NAMES = (
 	re.compile(r'邮箱或用户名'),
@@ -185,8 +185,16 @@ def _ensure_binary_path(settings: BrowserLoginSettings) -> None:
 		os.environ['CLOAKBROWSER_BINARY_PATH'] = settings.cloakbrowser_binary_path
 
 
+class LoginContext(Protocol):
+	"""持久化和临时浏览器上下文共用的登录接口。"""
+
+	async def new_page(self) -> Page: ...
+	async def cookies(self) -> list[Cookie]: ...
+	async def close(self) -> None: ...
+
+
 class _EphemeralBrowserContext:
-	def __init__(self, context: BrowserContext, browser) -> None:
+	def __init__(self, context: BrowserContext, browser: Browser) -> None:
 		self._context = context
 		self._browser = browser
 
@@ -200,7 +208,7 @@ class _EphemeralBrowserContext:
 			await self._browser.close()
 
 
-async def launch_login_context(settings: BrowserLoginSettings, *, use_proxy: bool = False) -> BrowserContext:
+async def launch_login_context(settings: BrowserLoginSettings, *, use_proxy: bool = False) -> LoginContext:
 	_ensure_binary_path(settings)
 
 	launch_kwargs: dict = {
@@ -225,12 +233,15 @@ async def launch_login_context(settings: BrowserLoginSettings, *, use_proxy: boo
 		from cloakbrowser import launch_persistent_context_async
 
 		settings.profile_dir.mkdir(parents=True, exist_ok=True)
-		return await launch_persistent_context_async(str(settings.profile_dir), **launch_kwargs)
+		persistent_context: BrowserContext = await launch_persistent_context_async(
+			str(settings.profile_dir), **launch_kwargs
+		)
+		return persistent_context
 
 	from cloakbrowser import launch_async
 
 	context_kwargs = {'viewport': launch_kwargs.pop('viewport')}
-	browser = await launch_async(**launch_kwargs)
+	browser: Browser = await launch_async(**launch_kwargs)
 	context = await browser.new_context(**context_kwargs)
 	return _EphemeralBrowserContext(context, browser)
 
@@ -295,7 +306,9 @@ async def wait_for_site_ready(page: Page, timeout_ms: int = WAF_READY_TIMEOUT_MS
 		print(f'[INFO] Dismissed {closed} popup dialog(s)')
 
 
-async def _wait_for_optional_load_state(page: Page, state: str, timeout_ms: int) -> bool:
+async def _wait_for_optional_load_state(
+	page: Page, state: Literal['domcontentloaded', 'load', 'networkidle'], timeout_ms: int
+) -> bool:
 	try:
 		await page.wait_for_load_state(state, timeout=timeout_ms)
 		return True

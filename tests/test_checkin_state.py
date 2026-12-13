@@ -91,7 +91,7 @@ def test_daily_state_resets_on_a_new_day(tmp_path, monkeypatch):
 
 
 def test_first_observation_only_seeds_the_baseline():
-	state = {'date': '2026-08-16', 'accounts': {}}
+	state: checkin.DailyState = {'date': '2026-08-16', 'accounts': {}}
 
 	assert observe_balance(state, 'AnyRouter-zjwei', [3645.75, 3645.75]) == 0.0
 	assert state['accounts']['AnyRouter-zjwei']['max_total'] == 3645.75
@@ -99,20 +99,20 @@ def test_first_observation_only_seeds_the_baseline():
 
 def test_observe_balance_detects_credit_landing_between_runs():
 	# 02:20 跑完基线 3645.75；08:59 再跑时「签到前」就已经多了 $25，本次运行内零变化
-	state = {'date': '2026-08-16', 'accounts': {'AnyRouter-zjwei': {'max_total': 3645.75}}}
+	state: checkin.DailyState = {'date': '2026-08-16', 'accounts': {'AnyRouter-zjwei': {'max_total': 3645.75}}}
 
 	assert observe_balance(state, 'AnyRouter-zjwei', [3670.75, 3670.75]) == 25.0
 
 
 def test_observe_balance_detects_credit_landing_within_the_run():
-	state = {'date': '2026-08-16', 'accounts': {'L站-小号': {'max_total': 2075.0}}}
+	state: checkin.DailyState = {'date': '2026-08-16', 'accounts': {'L站-小号': {'max_total': 2075.0}}}
 
 	assert observe_balance(state, 'L站-小号', [2075.0, 2100.0]) == 25.0
 
 
 def test_observe_balance_ignores_a_dip_that_recovers():
 	# 账号在用时接口会先扣余额、后记消耗，总额短暂偏低后恢复，不能算成到账
-	state = {'date': '2026-08-16', 'accounts': {'2021303397@aust.edu.cn': {'max_total': 2300.0}}}
+	state: checkin.DailyState = {'date': '2026-08-16', 'accounts': {'2021303397@aust.edu.cn': {'max_total': 2300.0}}}
 
 	assert observe_balance(state, '2021303397@aust.edu.cn', [2284.89, 2300.0]) == 0.0
 	assert state['accounts']['2021303397@aust.edu.cn']['max_total'] == 2300.0
@@ -120,21 +120,21 @@ def test_observe_balance_ignores_a_dip_that_recovers():
 
 def test_observe_balance_lowers_the_baseline_when_quota_is_really_cut():
 	# 额度真被下调时基线要跟着降，否则以后再也认不出到账
-	state = {'date': '2026-08-16', 'accounts': {'AnyRouter-zjwei': {'max_total': 3670.75}}}
+	state: checkin.DailyState = {'date': '2026-08-16', 'accounts': {'AnyRouter-zjwei': {'max_total': 3670.75}}}
 
 	assert observe_balance(state, 'AnyRouter-zjwei', [100.0, 100.0]) == 0.0
 	assert state['accounts']['AnyRouter-zjwei']['max_total'] == 100.0
 
 
 def test_observe_balance_does_not_credit_twice_for_the_same_rise():
-	state = {'date': '2026-08-16', 'accounts': {'AnyRouter-zjwei': {'max_total': 3645.75}}}
+	state: checkin.DailyState = {'date': '2026-08-16', 'accounts': {'AnyRouter-zjwei': {'max_total': 3645.75}}}
 
 	assert observe_balance(state, 'AnyRouter-zjwei', [3670.75, 3670.75]) == 25.0
 	assert observe_balance(state, 'AnyRouter-zjwei', [3670.75, 3670.75]) == 0.0
 
 
 def test_record_daily_reward_accumulates_and_keeps_first_landing_time():
-	state = {'date': '2026-08-16', 'accounts': {}}
+	state: checkin.DailyState = {'date': '2026-08-16', 'accounts': {}}
 
 	first = record_daily_reward(state, 'AnyRouter-zjwei', 25.0)
 	second = record_daily_reward(state, 'AnyRouter-zjwei', 25.0)
@@ -150,7 +150,7 @@ def test_notification_reports_reward_earned_in_this_run():
 
 
 def test_notification_uses_today_baseline_when_this_run_had_no_change():
-	record = {'reward': 25.0, 'at': '02:21:31'}
+	record: checkin.AccountRecord = {'reward': 25.0, 'at': '02:21:31'}
 
 	message = format_check_in_notification(make_detail(), record)
 
@@ -160,7 +160,7 @@ def test_notification_uses_today_baseline_when_this_run_had_no_change():
 
 def test_notification_credits_login_time_landing_to_this_run():
 	# 邮箱密码账号：额度在浏览器登录时就发放，读「签到前」余额时已进账，签到前后差值为 0
-	record = {'reward': 25.0, 'at': '08:57:24'}
+	record: checkin.AccountRecord = {'reward': 25.0, 'at': '08:57:24'}
 
 	message = format_check_in_notification(make_detail(), record, credited_this_run=True)
 
@@ -194,6 +194,8 @@ def test_notification_ignores_rounding_jitter_as_reward():
 
 	assert '签到获得' not in message
 	assert '今日额度已到账 +$25.00' in message
+
+
 def make_provider(reset_hour=0):
 	"""构造一个只关心「额度几点刷新」的 provider"""
 	return ProviderConfig(name='test', domain='https://example.com', checkin_reset_hour=reset_hour)
@@ -251,7 +253,7 @@ def test_platform_reset_hour_wins_when_it_is_later(monkeypatch):
 
 def test_previous_failed_attempts_do_not_block_another_run():
 	# 兼容旧缓存里的 attempts 字段：只要今天尚未到账，后续调度就继续尝试
-	record = {'attempts': 99}
+	record: checkin.AccountRecord = {'attempts': 99}
 
 	assert skip_reason_today(record, make_provider(), now_hour=9) is None
 
@@ -271,6 +273,8 @@ def test_new_day_keeps_balance_readout_but_clears_attempts(tmp_path, monkeypatch
 				'reward': 25.0,
 				'at': '02:21:31',
 				'max_total': 3645.75,
+				'checked_in': True,
+				'checked_before_reset': True,
 				'quota': 700.37,
 				'used': 2945.38,
 				'balance_at': '2000-01-01',
@@ -294,7 +298,7 @@ def test_new_day_keeps_balance_readout_but_clears_attempts(tmp_path, monkeypatch
 
 
 def test_remember_balance_rounds_to_cents():
-	record = {}
+	record: checkin.AccountRecord = {}
 
 	remember_balance(record, 700.3712, 2945.3849)
 
@@ -378,7 +382,7 @@ def test_balance_overview_totals_each_platform_separately():
 def test_balance_overview_falls_back_to_todays_recorded_balance():
 	# 跳过或失败的账号本次没有实时读数，用状态文件里当天记下的余额顶上
 	accounts = [make_account('agentrouter', 'AgentRouter-L站大号')]
-	state = {
+	state: checkin.BalanceHistory = {
 		'accounts': {
 			'AgentRouter-L站大号': {'quota': 906.04, 'used': 38.96, 'balance_at': checkin.today_key()},
 		}
@@ -422,7 +426,9 @@ def test_balance_overview_ignores_a_reading_from_a_previous_day():
 	# 今天登录失败的账号若按旧读数计入，平台总额会静默算错
 	accounts = [make_account('anyrouter', 'AnyRouter-zjwei'), make_account('anyrouter', 'AnyRouter-小号')]
 	current = {'account_2': {'quota': 125.0, 'used': 18.42}}
-	state = {'accounts': {'AnyRouter-zjwei': {'quota': 700.37, 'used': 2945.38, 'balance_at': '2000-01-01'}}}
+	state: checkin.BalanceHistory = {
+		'accounts': {'AnyRouter-zjwei': {'quota': 700.37, 'used': 2945.38, 'balance_at': '2000-01-01'}}
+	}
 
 	lines = summarize_provider_balances(accounts, current, state)
 
@@ -432,13 +438,13 @@ def test_balance_overview_ignores_a_reading_from_a_previous_day():
 def test_balance_overview_ignores_a_reading_without_a_date_stamp():
 	# 加日期戳之前写下的缓存没有 balance_at，同样不能当成当前余额
 	accounts = [make_account('anyrouter', 'AnyRouter-zjwei')]
-	state = {'accounts': {'AnyRouter-zjwei': {'quota': 700.37, 'used': 2945.38}}}
+	state: checkin.BalanceHistory = {'accounts': {'AnyRouter-zjwei': {'quota': 700.37, 'used': 2945.38}}}
 
 	assert summarize_provider_balances(accounts, {}, state) == []
 
 
 def test_balance_read_today_accepts_a_reading_taken_today():
-	record = {}
+	record: checkin.AccountRecord = {}
 	remember_balance(record, 700.37, 2945.38)
 
 	assert balance_read_today(record) == record

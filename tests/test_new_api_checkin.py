@@ -163,7 +163,7 @@ def test_skip_panel_account_requires_confirmed_status_and_todays_balance(panel):
 
 	assert checkin.skip_reason_today({'reward': 25.0}, provider, 23) is None
 	assert checkin.skip_reason_today({'checked_in': True}, provider, 23) is None
-	record = {'checked_in': True}
+	record: checkin.AccountRecord = {'checked_in': True}
 	checkin.remember_balance(record, 125, 20)
 	assert checkin.skip_reason_today(record, provider, 23) == '今日已签到'
 

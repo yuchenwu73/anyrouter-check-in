@@ -50,7 +50,7 @@ async def test_early_dispatch_checks_panel_once_then_rechecks_after_reset(run_ch
 
 
 async def test_early_dispatch_honors_agentrouter_credit_for_rest_of_day(run_checkin):
-	state = {'date': '2026-12-14', 'accounts': {'test': {'max_total': 110.0}}}
+	state: checkin.DailyState = {'date': '2026-12-14', 'accounts': {'test': {'max_total': 110.0}}}
 	checkin.save_daily_state(state)
 	assert await run_checkin('workflow_dispatch', 1, 'agentrouter', 5.0) == 1
 	assert await run_checkin('workflow_dispatch', 2, 'agentrouter') == 0
