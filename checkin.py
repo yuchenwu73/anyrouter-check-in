@@ -67,9 +67,7 @@ AUTO_CHECKIN_RETRY_ATTEMPTS = int(os.getenv('CHECKIN_AUTO_RETRY_ATTEMPTS', '3'))
 AUTO_CHECKIN_RETRY_DELAY_S = float(os.getenv('CHECKIN_AUTO_RETRY_DELAY_S', '20'))
 # 取 WAF cookies 要用浏览器打开登录页，慢节点会超时，失败后换节点重试
 WAF_COOKIE_ATTEMPTS = int(os.getenv('CHECKIN_WAF_COOKIE_ATTEMPTS', '3'))
-# 两个平台刷新额度的时间不一样（agentrouter 零点、anyrouter 早 8 点），各自一到点就签的话
-# 一天会分两批到账、发两封通知。统一等到这个点之后再一起签，就只有一封汇总邮件。
-# 代价是 agentrouter 的额度晚 8 小时到手，反正当天领到就不会作废；设成 0 恢复原行为
+# 定时运行默认等到早 8 点再一起签，方便合并通知。手动运行可以提前检查。
 CHECKIN_START_HOUR = int(os.getenv('CHECKIN_START_HOUR', '8'))
 # NewAPI 的 session cookie 大约 30 天到期，剩这么多天就开始提醒——别等 401 失败了才换
 SESSION_COOKIE_LIFETIME_DAYS = int(os.getenv('CHECKIN_COOKIE_LIFETIME_DAYS', '30'))
@@ -351,23 +349,24 @@ def observe_balance(state: dict, account_name: str, totals: list[float]) -> floa
 	return 0.0
 
 
-def skip_reason_today(record: dict, provider_config: ProviderConfig, now_hour: int) -> str | None:
-	"""当天是否该跳过这个账号，返回跳过原因；None 表示照常处理
-
-	平台把「自动化刷量」写进了封禁条款，而签到额度一天只发一次：钱到手之后再登录，
-	既拿不到东西，又多留一条自动化痕迹。所以能不发请求就不发，把频率压到和手动一致。
-	"""
-	if provider_config.auth_mode == 'bearer':
-		if record.get('checked_in') is True and balance_read_today(record):
+def skip_reason_today(
+	record: dict, provider_config: ProviderConfig, now_hour: int, *, manual: bool = False
+) -> str | None:
+	"""返回跳过原因。手动运行允许提前查询面板，仍由服务端判断能否签到。"""
+	reset_hour = provider_config.checkin_reset_hour
+	panel = provider_config.auth_mode == 'bearer'
+	if panel:
+		# 凌晨的确认只在刷新前有效。刷新后重新查状态，只有服务端显示未签才会提交。
+		recheck = record.get('checked_before_reset') and now_hour >= reset_hour
+		if not recheck and record.get('checked_in') is True and balance_read_today(record):
 			return '今日已签到'
 	elif record.get('reward', 0) > 0.01:
 		return '今日额度已到账'
 
-	reset_hour = provider_config.checkin_reset_hour
-	if now_hour < reset_hour:
-		return f'额度每天 {reset_hour} 点后才刷新'
+	if now_hour < reset_hour and not (manual and panel):
+		return f'尚未到设定的 {reset_hour} 点签到时间'
 
-	if now_hour < CHECKIN_START_HOUR:
+	if not manual and now_hour < CHECKIN_START_HOUR:
 		return f'等 {CHECKIN_START_HOUR} 点后和其它账号一起签，只发一封通知'
 
 	return None
@@ -1119,6 +1118,9 @@ async def main():
 		sys.exit(1)
 
 	print(f'[INFO] Found {len(accounts)} account configurations')
+	manual = os.getenv('GITHUB_EVENT_NAME') == 'workflow_dispatch'
+	if manual:
+		print('[INFO] workflow_dispatch：立即检查未完成的账号，已确认签到的账号仍会跳过')
 
 	# 名册定了才能给每个账号分到互不重复的出口地区
 	_account_roster.clear()
@@ -1129,6 +1131,7 @@ async def main():
 	credited_this_run: dict = {}
 
 	success_count = 0
+	skipped_count = 0
 	total_count = len(accounts)
 	notification_content = []
 	current_balances = {}
@@ -1141,11 +1144,13 @@ async def main():
 		display_name = account.get_display_name(i)
 		record = daily_state['accounts'].setdefault(display_name, {})
 
-		# 今天已到账或额度尚未刷新时不发请求；未到账则后续调度继续尝试
+		# 以本次请求开始时的时间判定，避免跨过刷新点后把上一轮的结果记入新一轮。
 		provider_config = app_config.get_provider(account.provider)
-		skip = skip_reason_today(record, provider_config, datetime.now().hour) if provider_config else None
+		now_hour = datetime.now().hour
+		skip = skip_reason_today(record, provider_config, now_hour, manual=manual) if provider_config else None
 		if skip:
 			print(f'\n[SKIP] {display_name}: {skip}，本次不发请求')
+			skipped_count += 1
 			success_count += 1
 			# 跳过的账号照样进通知，否则用户会以为账号漏跑了。余额可能还没记下来
 			# （state 里没有当天读数），那就只报状态，不编造数字
@@ -1181,8 +1186,9 @@ async def main():
 				print(f'[NOTIFY] {display_name} failed, will send notification')
 
 			credited = 0.0
-			if confirmed_reward is not None:
+			if confirmed_reward is not None and provider_config is not None:
 				record['checked_in'] = True
+				record['checked_before_reset'] = now_hour < provider_config.checkin_reset_hour
 				credited = confirmed_reward
 			if user_info_after and user_info_after.get('success'):
 				after_quota = user_info_after['quota']
@@ -1248,6 +1254,10 @@ async def main():
 			notification_content.append(f'[FAIL] {account_name} exception: {str(e)[:50]}...')
 
 	current_balance_hash = generate_balance_hash(current_balances) if current_balances else None
+	print(
+		f'[STATS] 本次检查 {total_count - skipped_count} 个账号，跳过 {skipped_count} 个，'
+		f'新增到账 {len(credited_this_run)} 个，失败 {total_count - success_count} 个'
+	)
 
 	# 本次观测到额度到账才通知：可能是签到当场拿到的，也可能是上次运行之后进来的。
 	# 平时用掉额度导致的余额下降不算——总额（余额 + 累计消耗）对消耗是不变的
@@ -1326,7 +1336,7 @@ async def main():
 		notify.push_message(NOTIFY_TITLE, notify_content, msg_type='text')
 		print('[NOTIFY] Notification sent due to failures or balance changes')
 	else:
-		print('[INFO] All accounts successful and no balance changes detected, notification skipped')
+		print('[INFO] 本次无需发送通知')
 
 	sys.exit(0 if success_count > 0 else 1)
 

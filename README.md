@@ -1,15 +1,13 @@
 # AnyRouter + AgentRouter 多账号自动签到
 
-[![GitHub Actions](https://github.com/millylee/anyrouter-check-in/workflows/PR%20Quality%20Checks/badge.svg)](https://github.com/millylee/anyrouter-check-in/actions)
-[![codecov](https://codecov.io/gh/millylee/anyrouter-check-in/branch/main/graph/badge.svg)](https://codecov.io/gh/millylee/anyrouter-check-in)
-[![pre-commit.ci status](https://results.pre-commit.ci/badge/github/millylee/anyrouter-check-in/main.svg)](https://results.pre-commit.ci/latest/github/millylee/anyrouter-check-in/main)
+[![自动签到](https://github.com/yuchenwu73/anyrouter-check-in/actions/workflows/checkin.yml/badge.svg)](https://github.com/yuchenwu73/anyrouter-check-in/actions/workflows/checkin.yml)
 [![Python Version](https://img.shields.io/badge/python-3.11%2B-blue)](https://www.python.org/downloads/)
 [![Code style: ruff](https://img.shields.io/badge/code%20style-ruff-000000.svg)](https://github.com/astral-sh/ruff)
-[![License](https://img.shields.io/github/license/millylee/anyrouter-check-in)](LICENSE)
+[![License](https://img.shields.io/github/license/yuchenwu73/anyrouter-check-in)](LICENSE)
 
-## 本 Fork 的改动
+## 本仓库的改动
 
-Fork 自 [millylee/anyrouter-check-in](https://github.com/millylee/anyrouter-check-in)。
+基于 [millylee/anyrouter-check-in](https://github.com/millylee/anyrouter-check-in) 独立维护。
 
 **AnyRouter 新版签到（2026-11-30）**。脚本用邮箱密码登录新版面板，或使用面板访问令牌。每次先查服务端今天的签到状态，未签到才提交 `POST /api/user/checkin`，按接口返回的额度发通知。旧 Cookie 账号需要改用上述一种登录方式。账号配置见 [配置说明](config/README.md)。
 
@@ -22,8 +20,8 @@ Fork 自 [millylee/anyrouter-check-in](https://github.com/millylee/anyrouter-che
 - **账号配置** — GitHub Actions 从 Secret `CHECKIN_ACCOUNTS` 读取账号列表。本地运行时，在 `.env` 中使用 `ANYROUTER_ACCOUNTS`
 - **账号配置模板** — 新增 `config/` 目录，`./config/build.sh` 一条命令完成格式校验、压成单行、复制到剪贴板，不用手工压缩 JSON，漏个逗号也能当场发现（见 [config/README.md](config/README.md)）
 - **运行环境** — 签到任务限时 40 分钟。工作流优先使用 Runner 预装的 Xvfb，虚拟显示启动失败时才安装 `xvfb` 和 `xauth`，下载失败最多重试 3 次。开启调试时才按需安装中文截图字体，字体下载失败也会继续签到。
-- **到账后当天不再登录** — 两个平台都把「自动化刷量」写进了封禁条款，而签到额度一天只发一次：钱到手之后再跑，既拿不到东西，又多留一条自动化痕迹。所以确认到账的账号当天直接跳过，一个请求都不发；额度还没刷新时（`checkin_reset_hour`，anyrouter 早 8 点、agentrouter 零点）也不白跑；**只要尚未到账，后续调度就继续尝试，不再设每日失败次数上限**。另外两个平台刷新额度的时间不一样（agentrouter 零点、anyrouter 早 8 点），各自一到点就签的话，一天会分两批到账、收两封通知；所以统一等到 `CHECKIN_START_HOUR`（默认 `8`）之后才动手，所有账号在同一次运行里签完，只发一封汇总邮件，代价是 agentrouter 的额度晚几小时到手（当天领到就不作废），设成 `0` 可恢复「各平台一到刷新点就签」。这样成功账号每天大约只登录一次，失败账号会在后续调度继续重试。跳过的账号照样出现在通知里，标注余额是当日记录值
-- **定时任务避开整点，顺带防撞车** — GitHub 的 `schedule` 在高负载时会延迟、甚至**直接丢弃**（实测 2026-08-27 早 8 点那次就没触发，官方文档也建议排在整点之外）。上游的 `0 */6 * * *` 四次全踩在整点上，其中北京时间凌晨 2 点那次还必然空跑——那时候两个平台的额度都没刷新。改成 `25 0,2,4,12 * * *`（北京 8:25 / 10:25 / 12:25 / 20:25）：全部排在额度刷新之后，上午留三次机会，被丢掉一两次也还能当天领到，晚上那次兜底。另外加了 `concurrency` 组，手动触发和定时任务撞上时排队而不是并发跑——否则同一个账号会被登录两次，多留一条自动化痕迹，两边的状态文件还会互相覆盖
+- **手动签到可以提前检查**。点击 **Run workflow** 后，AnyRouter 会先查面板，只在服务端确认未签到时提交。北京时间 08:00 前的确认只在这一时段内有效，08:00 后再查一次。AgentRouter 从零点起就可以手动签到，当天已记录到账的账号会跳过。未完成的账号保留后续重试机会。
+- **定时签到**。北京时间 08:25、10:25、12:25 和 20:25 各安排一次，GitHub 实际触发可能延迟。定时任务默认等到 `CHECKIN_START_HOUR`（北京时间 8 点）再一起处理两个平台，方便合并通知。手动与定时运行共用同一并发组，避免同时读写签到记录。
 - **session cookie 到期前预警** — cookie 账号的 session 大约 30 天失效，而上游是等它 401 才报错，那时当天的签到已经漏掉了。NewAPI 的 session cookie 只签名、不加密，签发时间戳可以直接读出来（格式 `base64("<unix 秒>|<载荷>|<签名>")`），据此估算剩余寿命：剩 5 天内就在通知开头提醒（`CHECKIN_COOKIE_WARN_DAYS`），必要时单独发一封。邮箱密码账号每次登录都换发新 cookie，不参与检查
 - **外部触发方案（文档）** — 上一条只是把定时点挪开，治不了根：GitHub 的 `schedule` 在高负载时会**整次丢弃**，这是官方明说的设计，配置怎么改都躲不掉（实测一次 Actions 故障期间 4 个调度点丢了 3 个）。彻底的办法是让外部定时服务调 `workflow_dispatch` 的 REST API，**等于替你按下 Actions 页面上的 "Run workflow" 按钮**——不进调度队列，请求一到就立刻创建运行，没有丢弃这回事。新增 [docs/external-trigger.md](docs/external-trigger.md)，写了免费方案 cron-job.org 的逐字段配置、细粒度令牌怎么开（只给一个仓库的 `Actions: Read and write`，泄露了也只能让签到多跑几次）、返回码对照表和命令行验证方法。账号密码仍然只存在 GitHub Secret 里，不经过第三方。GitHub 自带的 `schedule` 建议保留当第二层兜底，两条路径由 `concurrency` 保证不会撞车
 
@@ -127,11 +125,13 @@ AnyRouter 支持邮箱密码或面板访问令牌。没有密码的 OAuth 账号
 
 ### 6. 测试运行
 
-你可以手动触发一次签到来测试：
+手动检查还没签上的账号，凌晨也可以运行。
 
 1. 在 "Actions" 选项卡中，点击 "AnyRouter + AgentRouter 自动签到"
 2. 点击 "Run workflow" 按钮
-3. 确认运行
+3. 保留默认选项，确认运行。打开新任务的「执行签到」步骤，查看 `[STATS]` 行中的检查、跳过、新增到账和失败数量。
+
+手动运行只能领取平台当前允许领取的奖励。以前漏掉的日期能否补签由平台决定。使用外部服务调用 `workflow_dispatch` 时，规则与手动运行相同。
 
 ![运行结果](./assets/check-in.png)
 
@@ -247,7 +247,7 @@ AnyRouter 支持邮箱密码或面板访问令牌。没有密码的 OAuth 账号
   - `"waf_cookies"`：使用 CloakBrowser 打开浏览器获取 WAF cookies 后再执行签到
   - 不设置或 `null`：直接使用用户 cookies 执行签到（适合无 WAF 保护的网站）
 - `waf_cookie_names` (可选)：绕过 WAF 所需 cookie 的名称列表，`bypass_method` 为 `waf_cookies` 时必须设置
-- `checkin_reset_hour` (可选)：平台每天几点刷新签到额度，默认 `0`。到点之前脚本不会为该平台的账号发任何请求——反正拿不到额度，白跑一趟只会多留一条自动化痕迹。内置 `anyrouter` 为 `8`，`agentrouter` 为 `0`
+- `checkin_reset_hour`（可选）设置定时任务最早检查该平台的小时，默认 `0`。定时运行取它和 `CHECKIN_START_HOUR` 中更晚的时间。手动运行允许提前查询 `bearer` 面板，其他平台仍遵守各自的 `checkin_reset_hour`。
 
 **配置示例**（完整）：
 
@@ -270,7 +270,7 @@ AnyRouter 支持邮箱密码或面板访问令牌。没有密码的 OAuth 账号
   - `auth_mode: "bearer"`
   - `login_path: "/sign-in"`
   - `sign_in_path: "/api/user/checkin"`（如在 `PROVIDERS` 中显式配置过旧路径，请删除旧路径或更新）
-  - `checkin_reset_hour: 8`（早 8 点才刷新额度；实际起签时间取它和 `CHECKIN_START_HOUR` 里更晚的那个）
+  - `checkin_reset_hour: 8`（定时从北京时间 08:00 开始，手动可以提前查询）
 - `agentrouter`：
   - `bypass_method: "waf_cookies"`（需要获取 `acw_tc`）
   - `sign_in_path: null`（平台没有签到接口，额度靠「一次全新登录」发放）

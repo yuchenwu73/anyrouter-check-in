@@ -23,8 +23,7 @@ class ProviderConfig:
 	waf_cookie_names: List[str] | None = None
 	use_proxy: bool = False
 	persist_profile: bool = False
-	# 平台每天几点刷新签到额度（本地时间，CI 里是北京时间）。到点前登录也拿不到钱，
-	# 白白多一次自动化请求，所以直接跳过：anyrouter 早 8 点，agentrouter 零点
+	# 定时签到的起始小时（CI 使用北京时间）。面板允许手动提前查，过点后复查一次。
 	checkin_reset_hour: int = 0
 	auth_mode: Literal['cookie', 'bearer'] = 'cookie'
 
