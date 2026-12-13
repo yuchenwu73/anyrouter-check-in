@@ -5,444 +5,189 @@
 [![Code style: ruff](https://img.shields.io/badge/code%20style-ruff-000000.svg)](https://github.com/astral-sh/ruff)
 [![License](https://img.shields.io/github/license/yuchenwu73/anyrouter-check-in)](LICENSE)
 
-## 本仓库的改动
+通过 GitHub Actions 为多个 AnyRouter 和 AgentRouter 账号自动签到，支持手动检查和到账通知。基于 [millylee/anyrouter-check-in](https://github.com/millylee/anyrouter-check-in) 独立维护。
 
-基于 [millylee/anyrouter-check-in](https://github.com/millylee/anyrouter-check-in) 独立维护。
+[首次配置](#首次配置) · [手动签到](#手动签到) · [查看结果](#查看结果) · [通知设置](#通知设置) · [故障排除](#故障排除) · [本地运行](#本地运行)
 
-**AnyRouter 新版签到（2026-11-30）**。脚本用邮箱密码登录新版面板，或使用面板访问令牌。每次先查服务端今天的签到状态，未签到才提交 `POST /api/user/checkin`，按接口返回的额度发通知。旧 Cookie 账号需要改用上述一种登录方式。账号配置见 [配置说明](config/README.md)。
+## 手动签到
 
-- **时间显示为北京时间** — workflow 里加了 `TZ: Asia/Shanghai`。上游用的是 runner 默认的 UTC，日志和通知里的时间会差 8 小时
-- **通知只在有意义时发** — 上游的规则是「余额一变就通知」，而账号在使用中余额一直在动，一天能收到 4 封。改成只在**签到真正拿到额度**或**有账号签到失败**时推送，正常一天一封
-- **签到结果判定更可靠** — 上游只看单次运行的余额差，而额度入账可能滞后于签到请求，立刻复读会拿到旧值、把已到账误判成「无变化」。改动三处：签到后轮询复读余额（`CHECKIN_SETTLE_ATTEMPTS` / `CHECKIN_SETTLE_DELAY_S` 可调）；用 `checkin_state.json` 记住每个账号**今天**有没有真的到账，跨运行、跨天自动重置；通知按到账时机分开措辞（详见下条），而不是含糊的「今日已签到，无变化」。签到接口的响应体也会打进日志，便于确认平台对「今天已签过」到底返回什么
-- **通知措辞区分到账时机** — 额度可能由签到接口当场发放，也可能在浏览器登录动作时就已发放（邮箱密码账号即如此，读「签到前」余额时钱已进账，前后差值为 0）。两种都写成 `签到获得: +$25.00`（后者附「（08:57:24 观测到），登录时已到账」），一眼能看出本次运行挣到了钱；只有真正是今天早先运行拿到的才写「今日额度已到账 …，本次运行未再到账」
-- **每个账号绑定一个固定出口节点** — agentrouter 对同一 IP 的连续请求会限流（返回 WAF 页而非 JSON），多账号时排在后面的会稳定失败。配置了 mihomo 代理时，每个走代理的账号会拿到**自己专属的一个出口节点**（通过 Clash API，`CHECKIN_PROXY_CONTROLLER`）：各地区轮流填队列、账号按名字排序入座，所以前几个账号自然落在不同国家，且**任何两个账号都不会共用一个 IP**。workflow 从主订阅和备用订阅加载节点池，代理脚本本身支持任意数量的逐行订阅，并给节点加订阅前缀以避免重名。注意不是「每次换一个节点」——同一个账号的出口 IP 天天变动，本身就是平台判定账号异常的特征，所以优先回到固定节点；但会先用该账号的目标站实测链路，超时或断连才顺延，而且**先在同一个国家里换，整个国家都不通才跨国**。在 `accounts.json` 里调整账号顺序不会让任何账号换国家。地区池限定在港台新日韩（欧美/南美节点实测会 `Page.goto timeout`），订阅里流量/到期提示、客服信息、高倍率节点和「家宽」「星链」这类住宅线路都排除在外。主节点默认从第一条订阅挑选（`CHECKIN_PROXY_PREFERRED_SUBS=1`），备用订阅用于兜底。读取失败时仍冷却 20 秒重试（`CHECKIN_AUTO_RETRY_ATTEMPTS` / `CHECKIN_AUTO_RETRY_DELAY_S` 可调）
-- **WAF 403 自动换 IP 重登** — 阿里云 WAF 会按「账号 + 出口 IP」标记，被盯上后即使全新登录也过不去（实测清 profile 重登仍 403）。邮箱密码账号遇到 403 时会清掉缓存 profile、顺延到同地区的下一个出口节点、改走代理重新登录并重试一次；平时仍走直连，不影响其它账号。已知长期被拉黑的账号可以在配置里加 `"use_proxy": true`，一开始就走代理，不用每次先撞一次 403
-- **账号配置** — GitHub Actions 从 Secret `CHECKIN_ACCOUNTS` 读取账号列表。本地运行时，在 `.env` 中使用 `ANYROUTER_ACCOUNTS`
-- **账号配置模板** — 新增 `config/` 目录，`./config/build.sh` 一条命令完成格式校验、压成单行、复制到剪贴板，不用手工压缩 JSON，漏个逗号也能当场发现（见 [config/README.md](config/README.md)）
-- **运行环境** — 签到任务限时 40 分钟。工作流优先使用 Runner 预装的 Xvfb，虚拟显示启动失败时才安装 `xvfb` 和 `xauth`，下载失败最多重试 3 次。开启调试时才按需安装中文截图字体，字体下载失败也会继续签到。
-- **手动签到可以提前检查**。点击 **Run workflow** 后，AnyRouter 会先查面板，只在服务端确认未签到时提交。北京时间 08:00 前的确认只在这一时段内有效，08:00 后再查一次。AgentRouter 从零点起就可以手动签到，当天已记录到账的账号会跳过。未完成的账号保留后续重试机会。
-- **定时签到**。北京时间 08:25、10:25、12:25 和 20:25 各安排一次，GitHub 实际触发可能延迟。定时任务默认等到 `CHECKIN_START_HOUR`（北京时间 8 点）再一起处理两个平台，方便合并通知。手动与定时运行共用同一并发组，避免同时读写签到记录。
-- **session cookie 到期前预警** — cookie 账号的 session 大约 30 天失效，而上游是等它 401 才报错，那时当天的签到已经漏掉了。NewAPI 的 session cookie 只签名、不加密，签发时间戳可以直接读出来（格式 `base64("<unix 秒>|<载荷>|<签名>")`），据此估算剩余寿命：剩 5 天内就在通知开头提醒（`CHECKIN_COOKIE_WARN_DAYS`），必要时单独发一封。邮箱密码账号每次登录都换发新 cookie，不参与检查
-- **外部触发方案（文档）** — 上一条只是把定时点挪开，治不了根：GitHub 的 `schedule` 在高负载时会**整次丢弃**，这是官方明说的设计，配置怎么改都躲不掉（实测一次 Actions 故障期间 4 个调度点丢了 3 个）。彻底的办法是让外部定时服务调 `workflow_dispatch` 的 REST API，**等于替你按下 Actions 页面上的 "Run workflow" 按钮**——不进调度队列，请求一到就立刻创建运行，没有丢弃这回事。新增 [docs/external-trigger.md](docs/external-trigger.md)，写了免费方案 cron-job.org 的逐字段配置、细粒度令牌怎么开（只给一个仓库的 `Actions: Read and write`，泄露了也只能让签到多跑几次）、返回码对照表和命令行验证方法。账号密码仍然只存在 GitHub Secret 里，不经过第三方。GitHub 自带的 `schedule` 建议保留当第二层兜底，两条路径由 `concurrency` 保证不会撞车
+**凌晨也可以直接运行，无需修改定时配置。** 在自己的仓库打开 **Actions → AnyRouter + AgentRouter 自动签到 → Run workflow**，选择 `main`，保留默认选项并确认。要用最新代码，请新建一次运行。
 
-如果这几处改动对你有用，**欢迎 Star 或 Fork**。
+| 运行时间（北京时间） | AnyRouter | AgentRouter |
+| --- | --- | --- |
+| 00:00 至 07:59 手动运行 | 先读面板状态，服务端确认未签才提交。已确认且有当天余额记录的账号会跳过 | 从零点起可检查，当天已记录到账的账号会跳过 |
+| 08:00 起再次运行 | 凌晨确认过的账号会再查一次。若面板仍显示已签，不会重复提交 | 继续沿用当天的到账记录，未到账的账号可以重试 |
 
-> **关于 AgentRouter 的每日额度**：实测 agentrouter 前端没有任何签到接口（全站没有 sign_in / checkin / claim 一类的路径），$25 是**一次全新登录**的副产品——登录接口返回 `checked_in: true` 时才发放。用已有 session cookie 请求 `/api/user/self` 并不会触发（上游文档里「查询用户信息时自动签到」的说法不准确）。
->
-> OAuth（Linux DO / GitHub）注册的账号原本只能手动退出重登来领，但**绑定邮箱并设置密码后就能走浏览器登录**，和邮箱密码账号一样自动到账：`GET /api/verification?email=…` 发验证码 → `GET /api/oauth/email/bind?email=…&code=…` 绑定 → `GET /api/reset_password?email=…` 走忘记密码流程拿到密码。这比把 Linux DO / GitHub 的会话 cookie 存进 Secret 安全得多——那等于把上游账号本身的钥匙交出去。注意 `checked_in: true` 只表示「今天签到过了」，当天第二次登录同样返回 true，所以不能拿它判断本次有没有进账，仍要看总额（余额 + 累计消耗）是否上升。
+例如，01:10 手动领到了 AnyRouter 奖励，08:25 的定时任务仍会查询面板。**08:00 是默认的复查分界点**，脚本会在此后的首次运行中复查。能否再领由平台决定，脚本无法指定历史日期补签。
 
----
-
-## 以下为上游原版说明
-
-多平台多账号自动签到，理论上支持所有 NewAPI、OneAPI 平台，目前内置支持 Any Router 与 Agent Router，其它可根据文档进行摸索配置。
-
-推荐搭配使用[Auo](https://github.com/millylee/auo)，支持任意 Claude Code Token 切换的工具。
-
-**维护开源不易，如果本项目帮助到了你，请帮忙点个 Star，谢谢!**
-
-用于 Claude Code 中转站 Any Router 网站多账号每日签到，一次 $25，限时注册即送 100 美金，[点击这里注册](https://anyrouter.top/register?aff=gSsN)。业界良心，支持 Claude Sonnet 4.5、GPT-5-Codex、Claude Code 百万上下文（使用 `/model sonnet[1m]` 开启），`gemini-2.5-pro` 模型。
-
-## 功能特性
-
-- ✅ 多平台（兼容 NewAPI 与 OneAPI）
-- ✅ 单个/多账号自动签到
-- ✅ 多种机器人通知（可选）
-- ✅ 绕过 WAF 限制
-
-## 使用方法
-
-### 1. Fork 本仓库
-
-点击右上角的 "Fork" 按钮，将本仓库 fork 到你的账户。
-
-### 2. 获取账号信息
-
-AnyRouter 支持邮箱密码或面板访问令牌。没有密码的 OAuth 账号可在登录后从「安全与访问」创建令牌。AgentRouter 使用邮箱密码完成登录。配置字段和面板令牌权限见 [账号配置说明](config/README.md)。
-
-### 3. 设置 GitHub Environment Secret
-
-1. 在你 fork 的仓库中，点击 "Settings" 选项卡
-2. 在左侧菜单中找到 "Environments" -> "New environment"
-3. 新建一个名为 `production` 的环境
-4. 点击新建的 `production` 环境进入环境配置页
-5. 点击 "Add environment secret" 创建 secret：
-   - Name: `CHECKIN_ACCOUNTS`
-   - Value: 你的多账号配置数据
-
-### 4. 多账号配置格式
-
-支持单个与多个账号配置，可选 `name` 和 `provider` 字段：
-
-```json
-[
-  {
-    "name": "我的主账号",
-    "email": "account1@example.com",
-    "password": "account1_password"
-  },
-  {
-    "name": "备用账号",
-    "provider": "agentrouter",
-    "email": "account2@example.com",
-    "password": "account2_password"
-  }
-]
-```
-
-**字段说明**：
-
-- `email` + `password`：通过浏览器登录网站
-- `access_token`：AnyRouter 控制台「安全与访问」中创建的面板访问令牌。填写后优先使用令牌
-- `cookies`：旧版自定义平台的 session cookies
-- `api_user`：session cookies 登录时用于请求头的 new-api-user 参数；邮箱密码登录可省略
-- `provider` (可选)：指定使用的服务商，默认为 `anyrouter`
-- `name` (可选)：自定义账号显示名称，用于通知和日志中标识账号
-- `use_proxy` (可选)：覆盖该 provider 的代理设置。`true` 强制这个账号走代理（适合被 WAF 按「账号 + 出口 IP」拉黑的号），`false` 强制直连；不填则跟随 provider 的默认值
-
-**默认值说明**：
-
-- 如果未提供 `provider` 字段，默认使用 `anyrouter`（向后兼容）
-- 如果未提供 `name` 字段，会使用 `Account 1`、`Account 2` 等默认名称
-- `anyrouter` 与 `agentrouter` 配置已内置，无需填写
-
-对于仍支持 session cookie 的自定义平台，可以按以下方式获取 `cookies` 和 `api_user`。
-
-通过 F12 工具，切到 Application 面板，拿到 session 的值，最好重新登录下，该值 1 个月有效期，但有可能提前失效，失效后报 401 错误，到时请再重新获取。
-
-![获取 cookies](./assets/request-session.png)
-
-通过 F12 工具，切到 Network 面板，可以过滤下，只要 Fetch/XHR，找到带 `New-Api-User`，这个值正常是 5 位数，如果是负数或者个位数，正常是未登录。
-
-![获取 api_user](./assets/request-api-user.png)
-
-### 5. 启用 GitHub Actions
-
-1. 在你的仓库中，点击 "Actions" 选项卡
-2. 如果提示启用 Actions，请点击启用
-3. 找到 "AnyRouter + AgentRouter 自动签到" workflow
-4. 点击 "Enable workflow"
-
-### 6. 测试运行
-
-手动检查还没签上的账号，凌晨也可以运行。
-
-1. 在 "Actions" 选项卡中，点击 "AnyRouter + AgentRouter 自动签到"
-2. 点击 "Run workflow" 按钮
-3. 保留默认选项，确认运行。打开新任务的「执行签到」步骤，查看 `[STATS]` 行中的检查、跳过、新增到账和失败数量。
-
-手动运行只能领取平台当前允许领取的奖励。以前漏掉的日期能否补签由平台决定。使用外部服务调用 `workflow_dispatch` 时，规则与手动运行相同。
-
-![运行结果](./assets/check-in.png)
+两个可选开关默认关闭。勾选「只发一封测试通知」会跳过签到，用已有缓存生成测试消息。开启调试模式会输出详细日志，并上传可用的调试截图，保留 14 天。公开仓库中的日志和截图可能暴露账号信息，请谨慎开启。
 
 ## 执行时间
 
-- GitHub Actions 定时配置为北京时间 08:25、10:25、12:25 和 20:25，实际触发可能延迟。
-- 仓库也支持外部定时触发和手动运行。外部触发示例使用北京时间 09:00 和 21:00。 [外部触发配置](docs/external-trigger.md)
+| 触发方式 | 北京时间 | 行为 |
+| --- | --- | --- |
+| [GitHub 定时任务](.github/workflows/checkin.yml) | 08:25、10:25、12:25、20:25 | 每天安排四次，按平台和统一起始时间检查 |
+| **Run workflow** | 随时 | 任务启动后按手动规则检查 |
+| [外部定时服务](docs/external-trigger.md)（可选） | 示例为 09:00、21:00 | 调用 `workflow_dispatch`，与手动运行共用规则 |
 
-## 注意事项
+工作流使用 `Asia/Shanghai` 时区。定时表达式 `25 0,2,4,12 * * *` 按 UTC 计算。GitHub 在高负载时可能[延迟或跳过定时任务](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)。三种触发方式都需要仓库的 Actions 处于启用状态。
 
-- 各账号的凭据填写方式见 [账号配置说明](config/README.md)
-- 可以在 Actions 页面查看详细的运行日志
-- 支持部分账号失败，只要有账号成功签到，整个任务就不会失败
-- AnyRouter 读取余额报 401 时，检查面板访问令牌是否仍有效。旧版自定义平台遇到 401 时，检查 session cookie
-- 请求 200，但出现 Error 1040（08004）：Too many connections，官方数据库问题，目前已修复，但遇到几次了，详见 [#7](https://github.com/millylee/anyrouter-check-in/issues/7)
+## 查看结果
 
-## 配置示例
+打开对应的运行记录，进入 **checkin → 执行签到**，搜索 `[STATS] 本次检查`。以下是一次运行的统计示例。
 
-### 基础配置
-
-假设你有两个账号需要签到，不指定 provider 时默认使用 anyrouter：
-
-```json
-[
-  {
-    "email": "account1@example.com",
-    "password": "account1_password"
-  },
-  {
-    "access_token": "nap_请替换为面板访问令牌"
-  }
-]
+```text
+[STATS] 本次检查 8 个账号，跳过 0 个，新增到账 7 个，失败 0 个
 ```
 
-### 多服务商配置
+这里的 8 个账号都做了检查，其中 7 个确认有新增奖励。另一个账号可能已在网页签过，具体看它的日志。**绿色对勾只表示工作流成功结束**，全部跳过或部分账号失败时也可能显示绿色。
 
-如果你需要同时使用多个服务商（如 anyrouter 和 agentrouter）：
+| 日志 | 含义 |
+| --- | --- |
+| `[SKIP]` | 本次没有向该账号发请求。原因可能是已有确认记录，或定时任务尚未到起签时间 |
+| `[SUCCESS] … 今日已签到` | 本次已向面板查询，服务端返回已签 |
+| `[STATE] … credited today` | 本次记录了新增到账金额 |
+| `[FAILED]` | 查看该账号的具体报错和后续重试结果，最终失败数以 `[STATS]` 为准 |
+
+AnyRouter 先查询签到状态，只有明确返回未签到时才提交 `POST /api/user/checkin`。AgentRouter 使用邮箱密码重新登录，并对比「余额 + 累计消耗」的历史最高读数。首次没有基线时，会先建立记录。
+
+工作流通过 Actions 缓存保存 `checkin_state.json`，以账号显示名区分记录。跨天后清除当日奖励和签到标记，保留余额基线。缓存丢失、重命名账号或换分支可能导致重新检查。[同一并发组](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency)内一次只运行一个任务，连续点击可能替换排队中的任务。
+
+## 首次配置
+
+### 1. 准备仓库
+
+将项目完整推送到自己的独立仓库，或点击 **Fork** 创建副本。确认默认分支包含 [`.github/workflows/checkin.yml`](.github/workflows/checkin.yml)。已有独立仓库的用户无需重新 Fork。
+
+### 2. 配置账号
+
+在 **Settings → Secrets and variables → Actions → New repository secret** 新建 `CHECKIN_ACCOUNTS`，值为非空 JSON 数组。也可以在 **Settings → Environments → production** 配置同名环境密钥。工作流使用 `production` 环境，[同名环境密钥优先](https://docs.github.com/en/actions/reference/security/secrets#naming-your-secrets)，选择一处维护即可。
 
 ```json
 [
   {
     "name": "AnyRouter 主账号",
     "provider": "anyrouter",
-    "email": "account1@example.com",
-    "password": "account1_password"
+    "access_token": "nap_请替换为面板访问令牌"
   },
   {
     "name": "AgentRouter 备用",
     "provider": "agentrouter",
-    "email": "account2@example.com",
-    "password": "account2_password"
+    "email": "account@example.com",
+    "password": "请替换为账号密码"
   }
 ]
 ```
 
-## 自定义 Provider 配置（可选）
+- **AnyRouter** 支持邮箱密码或面板访问令牌。两者都填时优先使用 `access_token`。旧版 Session Cookie 需要更换。面板令牌权限见[账号配置说明](config/README.md)。
+- **AgentRouter** 使用邮箱密码。通过第三方登录注册的账号，需要先在平台完成邮箱和密码设置。
+- **账号名称**建议使用稳定、互不重复的别名。省略 `name` 会按位置生成 `Account 1` 等名称，调整顺序可能串用历史记录。省略 `provider` 默认使用 `anyrouter`。
+- 使用 [JSON 模板](config/accounts.example.json) 和 [`config/build.sh`](config/build.sh) 可以在本地校验、压缩账号配置。不要把真实配置、密码、令牌或订阅地址提交到 Git。
 
-默认情况下，`anyrouter`、`agentrouter` 已内置配置，无需额外设置。如果你需要使用其他服务商，可以通过环境变量 `PROVIDERS` 配置：
+### 3. 验证首次运行
 
-### 基础配置（仅域名）
+在 **Actions** 中选择签到工作流。若显示 **Enable workflow**，先启用，再按[手动签到](#手动签到)运行一次。确认日志里的账号数量和平台符合预期。需要通知时，再配置下方的渠道并单独测试。
 
-大多数情况下，只需提供 `domain` 即可，其他路径会自动使用默认值：
+## 通知设置
 
-```json
-{
-  "customrouter": {
-    "domain": "https://custom.example.com"
-  }
-}
-```
+将需要的变量按[账号密钥](#2-配置账号)的方式添加到 GitHub Secrets。本地运行时写入 `.env`。多个渠道可以同时使用。
 
-### 完整配置（自定义路径）
+| 渠道 | 必填 | 可选 |
+| --- | --- | --- |
+| 邮件（SMTP） | `EMAIL_USER`、`EMAIL_PASS`、`EMAIL_TO` | `EMAIL_SENDER`、`CUSTOM_SMTP_SERVER` |
+| 钉钉 | `DINGDING_WEBHOOK` | 机器人如要求关键词，可用 `AnyRouter` |
+| 飞书 | `FEISHU_WEBHOOK` | — |
+| 企业微信 | `WEIXIN_WEBHOOK` | — |
+| PushPlus | `PUSHPLUS_TOKEN` | — |
+| Server 酱 | `SERVERPUSHKEY` | — |
+| Telegram | `TELEGRAM_BOT_TOKEN`、`TELEGRAM_CHAT_ID` | — |
+| Gotify | `GOTIFY_URL`、`GOTIFY_TOKEN` | `GOTIFY_PRIORITY`（1 到 10，默认 9） |
+| Bark | `BARK_KEY` | 自建服务填写 `BARK_SERVER` |
 
-如果服务商使用了不同的 API 路径、请求头或需要 WAF 绕过，可以额外指定：
+邮件使用 SMTP SSL 端口 465。`EMAIL_PASS` 按邮箱服务商要求填写密码或授权码。`EMAIL_SENDER` 默认使用 `EMAIL_USER`，SMTP 主机默认取 `smtp.<邮箱域名>`。
 
-```json
-{
-  "customrouter": {
-    "domain": "https://custom.example.com",
-    "login_path": "/auth/login",
-    "sign_in_path": "/api/checkin",
-    "user_info_path": "/api/profile",
-    "api_user_key": "New-Api-User",
-    "bypass_method": "waf_cookies",
-    "waf_cookie_names": ["acw_tc", "cdn_sec_tc", "acw_sc__v2"]
-  }
-}
-```
-
-**关于 `bypass_method`**：
-
-- 不设置或设置为 `null`：直接使用用户提供的 cookies 进行请求（适合无 WAF 保护的网站）
-- 设置为 `"waf_cookies"`：使用 CloakBrowser 打开浏览器获取 WAF cookies 后再进行请求（适合有 WAF 保护的网站）
-
-> 注：`anyrouter` 和 `agentrouter` 已内置默认配置，无需在 `PROVIDERS` 中配置
-
-### 在 GitHub Actions 中配置
-
-1. 进入你的仓库 Settings -> Environments -> production
-2. 添加新的 secret：
-   - Name: `PROVIDERS`
-   - Value: 你的 provider 配置（JSON 格式）
-
-**字段说明**：
-
-- `domain` (必需)：服务商的域名
-- `login_path` (可选)：浏览器访问的登录页面路径，自定义平台默认为 `/login`
-- `sign_in_path` (可选)：签到 API 路径，默认为 `/api/user/sign_in`
-- `auth_mode` (可选)：默认为 `cookie`。新版面板可配置 `bearer`，用临时浏览器和面板令牌读取余额，并在同一个签到路径上先 GET 再 POST
-- `user_info_path` (可选)：用户信息 API 路径，默认为 `/api/user/self`
-- `api_user_key` (可选)：API 用户标识请求头名称，默认为 `new-api-user`
-- `bypass_method` (可选)：WAF 绕过方法
-  - `"waf_cookies"`：使用 CloakBrowser 打开浏览器获取 WAF cookies 后再执行签到
-  - 不设置或 `null`：直接使用用户 cookies 执行签到（适合无 WAF 保护的网站）
-- `waf_cookie_names` (可选)：绕过 WAF 所需 cookie 的名称列表，`bypass_method` 为 `waf_cookies` 时必须设置
-- `checkin_reset_hour`（可选）设置定时任务最早检查该平台的小时，默认 `0`。定时运行取它和 `CHECKIN_START_HOUR` 中更晚的时间。手动运行允许提前查询 `bearer` 面板，其他平台仍遵守各自的 `checkin_reset_hour`。
-
-**配置示例**（完整）：
-
-```json
-{
-  "customrouter": {
-    "domain": "https://custom.example.com",
-    "login_path": "/auth/login",
-    "sign_in_path": "/api/checkin",
-    "user_info_path": "/api/profile",
-    "api_user_key": "x-user-id",
-    "bypass_method": "waf_cookies"
-  }
-}
-```
-
-**内置配置说明**：
-
-- `anyrouter`：
-  - `auth_mode: "bearer"`
-  - `login_path: "/sign-in"`
-  - `sign_in_path: "/api/user/checkin"`（如在 `PROVIDERS` 中显式配置过旧路径，请删除旧路径或更新）
-  - `checkin_reset_hour: 8`（定时从北京时间 08:00 开始，手动可以提前查询）
-- `agentrouter`：
-  - `bypass_method: "waf_cookies"`（需要获取 `acw_tc`）
-  - `sign_in_path: null`（平台没有签到接口，额度靠「一次全新登录」发放）
-  - `use_proxy: true`
-  - `checkin_reset_hour: 0`（零点刷新）
-
-**重要提示**：
-
-- `PROVIDERS` 是可选的，不配置则使用内置的 `anyrouter` 和 `agentrouter`
-- 自定义的 provider 配置会覆盖同名的默认配置
-
-## 代理配置（可选）
-
-内置的 `agentrouter` 默认 `use_proxy: true`。如果你的运行环境访问该平台不稳定，可以在 GitHub Actions 中配置 mihomo 订阅代理。
-
-在仓库 Settings -> Secrets and variables -> Actions -> Repository secrets 中添加：
-
-- `PROXY_SUBSCRIPTION_URL` 是首选的 Clash/Mihomo 订阅链接。
-- `PROXY_SUBSCRIPTION_URL_FALLBACK` 是可选的备用订阅。节点带有订阅编号前缀。
-
-每次运行重新拉取订阅。启动后 Mihomo 默认每小时刷新来源，`AUTO` 按订阅顺序选择可用节点。
-
-`CHECKIN_PROXY_CONTROLLER` 指向 mihomo 的 Clash API（默认 `http://127.0.0.1:9091`，端口可用 `PROXY_CONTROLLER_PORT` 改）。设置后，每个走代理的账号会绑定订阅里的**一个固定出口节点**——各地区轮流填队列、账号按名字排序入座，所以账号之间互不共用 IP，而单个账号每天又落在同一个节点上（IP 稳定比 IP 分散更重要，同一个号频繁换出口本身就可疑）。选中节点后会直接探测该账号的平台域名；目标站超时或断连时先在同地区顺延，整个地区都不通才跨地区，全部探测失败则交给 `AUTO` 组。主节点从 `CHECKIN_PROXY_PREFERRED_SUBS` 指定的订阅里挑（默认 `1`，即 `PROXY_SUBSCRIPTION_URL`），其余订阅的节点只在前面全都不通时兜底；节点名里带「家宽」「星链」的住宅线路一律不用。不设置则所有账号共用同一出口。
-
-参与分配的节点会过滤流量、到期、客服等机场说明项，以及「5倍消耗」这种高倍率节点（会成倍烧套餐流量）。主节点只从低延迟地区里挑（港、台、新、日、韩），其余地区仅在这些全都不通时作兜底——实测欧美和南美节点虽然能通过连通性探测，但慢到浏览器登录 30 秒超时。
-
-本地可以把订阅逐行写入仓库根目录的 `.proxy-subscriptions`，首选订阅放第一行。该文件已加入 `.gitignore`，应保持 `600` 权限；代理脚本在未传环境变量时会自动读取它。
-
-本地运行时也可以直接使用已有代理：
-
-```bash
-CHECKIN_PROXY_URL=http://127.0.0.1:7890
-PROVIDERS={"agentrouter":{"use_proxy":true}}
-```
-
-如果使用订阅脚本，默认会用 `https://www.google.com/generate_204` 测试代理连通性；也可以通过 `PROXY_TEST_URL` 覆盖。
-
-## 开启通知
-
-脚本支持多种通知方式，可以通过配置以下环境变量开启，如果 `webhook` 有要求安全设置，例如钉钉，可以在新建机器人时选择自定义关键词，填写 `AnyRouter`。
-
-### 邮箱通知(STMP)
-
-- `EMAIL_USER`: 发件人邮箱地址/STMP 登录地址
-- `EMAIL_PASS`: 发件人邮箱密码/授权码
-- `EMAIL_SENDER`: 邮件显示的发件人地址(可选，默认: EMAIL_USER)
-- `CUSTOM_SMTP_SERVER`: 自定义发件人 SMTP 服务器(可选)
-- `EMAIL_TO`: 收件人邮箱地址
-
-### 钉钉机器人
-
-- `DINGDING_WEBHOOK`: 钉钉机器人的 Webhook 地址
-
-### 飞书机器人
-
-- `FEISHU_WEBHOOK`: 飞书机器人的 Webhook 地址
-
-### 企业微信机器人
-
-- `WEIXIN_WEBHOOK`: 企业微信机器人的 Webhook 地址
-
-### PushPlus 推送
-
-- `PUSHPLUS_TOKEN`: PushPlus 的 Token
-
-### Server 酱
-
-- `SERVERPUSHKEY`: Server 酱的 SendKey
-
-### Telegram Bot
-
-- `TELEGRAM_BOT_TOKEN`: Telegram Bot 的 Token
-- `TELEGRAM_CHAT_ID`: Telegram Chat ID
-
-### Gotify 推送
-
-- `GOTIFY_URL`: Gotify 服务的 URL 地址（例如: https://your-gotify-server/message）
-- `GOTIFY_TOKEN`: Gotify 应用的访问令牌
-- `GOTIFY_PRIORITY`: Gotify 消息优先级 (1-10, 默认为 9)
-
-### Bark 推送
-
-- `BARK_KEY`: Bark 应用的 Key（APP 打开时即可看到）
-- `BARK_SERVER`: 自建 Bark 服务器地址 (可选，默认: https://api.day.app)
-
-配置步骤：
-
-1. 在仓库的 Settings -> Environments -> production -> Environment secrets 中添加上述环境变量
-2. 每个通知方式都是独立的，可以只配置你需要的推送方式
-3. 如果某个通知方式配置不正确或未配置，脚本会自动跳过该通知方式
+新增到账、账号失败、签到后余额暂时读不到或旧版 Cookie 快到期时，脚本会尝试通知。仅有消费扣款或所有账号都已签到时，通常不会推送。验证渠道可在 **Run workflow** 中勾选「只发一封测试通知」，再查看对应渠道的发送结果。
 
 ## 故障排除
 
-签到失败时，先查看 Actions 运行日志。按账号的登录方式检查邮箱密码、面板访问令牌的有效期和权限，或旧版自定义平台的 Cookie 和 `api_user`。 [账号配置说明](config/README.md)
+| 现象 | 优先检查 |
+| --- | --- |
+| 到点没有新记录 | 先检查仓库 **Actions** 页面是否有停用提示、签到工作流是否已启用，再确认默认分支中存在工作流文件。可用 **Run workflow** 验证能否创建新任务 |
+| 外部服务返回 `422` | 读取响应中的 `message`。若为 `Actions has been disabled for this repository`，先处理仓库级停用。其他情况检查分支和请求体，详见[外部触发排查](docs/external-trigger.md#验证与排错) |
+| 运行成功但没到账 | 查看 `[STATS]` 和 `[SKIP]`。确认未勾选「只发一封测试通知」，再区分面板已签、未到起签时间和没有余额基线 |
+| 凭据更新后仍报 401 | 检查 `production` 是否有覆盖仓库配置的同名密钥。AnyRouter 检查面板令牌有效期和权限，旧版自定义平台检查 Cookie |
+| 平台要求安全验证 | 在平台网页完成验证或当天签到，再查看账号状态 |
+| 运行中断且没有通知 | 签到任务最长运行 40 分钟。检查是否在安装浏览器、启动虚拟显示或执行签到时超时，脚本可能还没执行到通知步骤 |
 
-## 本地开发环境设置
+公开仓库连续 60 天无活动时，GitHub 会[自动停用定时工作流](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/disable-and-enable-workflows)。如果仓库或账户受 [GitHub 平台限制](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository)，普通开关可能无法恢复，需要联系 GitHub 支持。
 
-如果你需要在本地测试或开发，请按照以下步骤设置：
+## 自定义 Provider 配置（可选）
+
+内置的 `anyrouter` 和 `agentrouter` 可直接使用。如需添加平台或覆盖内置配置，设置 `PROVIDERS`。每个条目都需要 `domain`。覆盖内置平台时，未填写的字段会继承该平台的默认值。
+
+```json
+{
+  "customrouter": {
+    "domain": "https://custom.example.com",
+    "login_path": "/login",
+    "sign_in_path": "/api/checkin",
+    "user_info_path": "/api/user/self",
+    "api_user_key": "New-Api-User",
+    "checkin_reset_hour": 0
+  }
+}
+```
+
+| 字段 | 说明 |
+| --- | --- |
+| `auth_mode` | 自定义平台默认 `cookie`。AnyRouter 使用 `bearer`，登录路径为 `/sign-in`，签到路径为 `/api/user/checkin` |
+| `login_path`、`user_info_path` | 默认分别是 `/login` 和 `/api/user/self` |
+| `sign_in_path` | 自定义平台默认 `/api/user/sign_in`。AgentRouter 为 `null`，通过登录检查奖励 |
+| `api_user_key` | 旧版平台请求头的键名，默认 `new-api-user` |
+| `checkin_reset_hour` | 平台起签小时。AnyRouter 默认为 8，AgentRouter 和新建平台默认为 0 |
+| `use_proxy` | 是否使用已配置的代理。账号上的同名布尔值优先 |
+| `persist_profile` | 是否持久化旧版浏览器登录配置。两个内置平台默认关闭 |
+| `bypass_method`、`waf_cookie_names` | 旧版平台可选的 Cookie 配置，默认关闭。详见 [ProviderConfig](utils/config.py) |
+
+定时签到取 `checkin_reset_hour` 和 `CHECKIN_START_HOUR`（默认 8）中更晚的时间。手动运行跳过统一等待时间，`bearer` 面板可提前查状态，其他平台仍遵守各自的起签小时。
+
+仅对支持 Session 的旧版自定义平台，可在账号中配置 `cookies` 和 `api_user`。参见 [Cookie 示例](assets/request-session.png) 和 [请求头示例](assets/request-api-user.png)。脚本按默认 30 天的有效期估算到期时间，提前 5 天提醒，可用 `CHECKIN_COOKIE_LIFETIME_DAYS` 和 `CHECKIN_COOKIE_WARN_DAYS` 调整。
+
+## 代理配置（可选）
+
+AgentRouter 默认启用 `use_proxy`，AnyRouter 默认关闭。GitHub Actions 可通过 `PROXY_SUBSCRIPTION_URL` 配置主订阅，通过 `PROXY_SUBSCRIPTION_URL_FALLBACK` 配置备用订阅。工作流每次启动时拉取订阅，结束时停止代理。没有可用代理地址时，脚本可能直连。
+
+[代理脚本](scripts/setup_mihomo_proxy.sh)支持逐行读取本地 `.proxy-subscriptions`，建议限制文件权限为 `600`。本地已有代理时，可以直接在 `.env` 设置 `CHECKIN_PROXY_URL=http://127.0.0.1:7890`。使用控制器时，`CHECKIN_PROXY_CONTROLLER` 指向 Clash API，默认地址为 `http://127.0.0.1:9091`。节点选择受账号名、订阅顺序和可用性影响，无法保证出口 IP 始终固定或互不重复。
+
+## 本地运行
+
+依赖 Python 3.11 或更高版本和 [uv](https://docs.astral.sh/uv/)。首次使用时，按 [`.env.example`](.env.example) 创建本地 `.env`。把账号数组写到 `ANYROUTER_ACCOUNTS`，建议使用单行 JSON。GitHub 上对应的密钥名是 `CHECKIN_ACCOUNTS`。
 
 ```bash
-# 安装所有依赖
-uv sync --dev
-
-# 安装 AnyRouter 使用的 Chromium 和 AgentRouter 使用的 CloakBrowser
+uv sync --frozen --dev
 uv run python -m playwright install --no-shell chromium
 uv run python -m cloakbrowser install
-# 如需使用本地浏览器，可设置 CLOAKBROWSER_BINARY_PATH=/path/to/browser
-
-# 创建 .env 文件并配置（注意：JSON 必须是单行格式）
-# 示例：
-# ANYROUTER_ACCOUNTS=[{"name":"账号1","email":"your@email.com","password":"your_password"}]
-# PROVIDERS={"agentrouter":{"domain":"https://agentrouter.org"}}
-# PROXY_SUBSCRIPTION_URL=https://example.com/sub?token=xxx
-# CHECKIN_PROXY_URL=http://127.0.0.1:7890
-
-# 运行签到脚本
-uv run checkin.py
 ```
 
-## 测试
+以下命令会访问真实账号，任选一条执行。第一条遵循定时任务的时间限制，第二条模拟 **Run workflow**，可在凌晨提前检查。
 
 ```bash
-uv sync --dev
-
-# 运行测试
-uv run pytest tests/
-
-# 查看测试覆盖率
-uv run pytest tests/ --cov=. --cov-report=html
+TZ=Asia/Shanghai uv run checkin.py
+TZ=Asia/Shanghai GITHUB_EVENT_NAME=workflow_dispatch uv run checkin.py
 ```
 
-## 贡献指南
+本地和 GitHub Actions 各自保存签到记录。请避免同时运行。需要调整签到后的余额复查次数和间隔时，可设置 `CHECKIN_SETTLE_ATTEMPTS` 和 `CHECKIN_SETTLE_DELAY_S`。
 
-欢迎贡献代码！在提交 Pull Request 之前，请阅读[贡献指南](CONTRIBUTING.md)。
+## 测试与贡献
 
-### 代码质量
-
-本项目使用以下工具确保代码质量：
-
-- **Ruff**: 代码风格检查和格式化
-- **MyPy**: 静态类型检查
-- **Bandit**: 安全漏洞扫描
-- **Pytest**: 自动化测试
-- **pre-commit**: Git 提交前自动检查
-
-所有 Pull Request 会自动运行以下检查：
-
-- ✅ 代码风格检查（Ruff Lint & Format）
-- ✅ 类型检查（MyPy）
-- ✅ 安全扫描（Bandit）
-- ✅ 测试运行（Pytest）
-- ✅ 测试覆盖率报告（Codecov）
-
-### 本地开发
+在项目根目录运行以下检查。默认测试会跳过真实通知发送。
 
 ```bash
-# 安装开发依赖
-uv sync --dev
-
-# 安装 pre-commit 钩子
-uv run pre-commit install
-
-# 运行代码检查
-uv run ruff check .
-uv run ruff format .
+uv run pytest tests/ -q
 uv run mypy .
+uv run ruff check --no-fix .
+uv run ruff format --check .
 uv run bandit -r . -c pyproject.toml
-
-# 运行测试
-uv run pytest tests/ --cov=.
 ```
 
-## 免责声明
-
-本脚本仅用于学习和研究目的，使用前请确保遵守相关网站的使用条款.
+提交代码前请阅读[贡献指南](CONTRIBUTING.md)。使用本项目时请遵守各平台的服务条款。
